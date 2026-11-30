@@ -1,7 +1,9 @@
-# matveevVpn 1.4.3-beta.8
+# matveevVpn 1.4.3-beta.9
 
-Paste a direct `hysteria2://` or `hy2://` link, or import an HTTPS subscription containing Hysteria 2 servers. Subscriptions can mix VLESS and Hysteria 2, and the Happ compatibility setting also imports Hysteria 2 from Happ JSON.
+- Add and remove subscriptions from the main window. With multiple subscriptions, click a group to see its servers. The active subscription and selected server appear first.
+- Add a subscription and connect to its first server automatically. Selecting a server in any group switches the active subscription and connects.
+- Click the stopwatch to expand all groups and check latency across their servers. Set automatic HTTPS subscription refreshes in Settings.
+- See download and upload speeds on one line above the centered power button. Find the installed version in Settings → Updates.
+- Happ Hysteria 2 credentials now import consistently across macOS versions.
 
-Hysteria 2 connects over QUIC and verifies the server certificate against `pinSHA256` when the link includes a fingerprint. This beta bundles sing-box 1.15.0-alpha.14 for certificate fingerprint support.
-
-Build **1431**, system component **33**. macOS asks for administrator approval to update the system component.
+Build **1432**, system component **33**.

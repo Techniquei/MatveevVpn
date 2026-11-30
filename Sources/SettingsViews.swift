@@ -79,9 +79,11 @@ struct AppWindowHeader: View {
 }
 
 struct ConnectionView: View {
+    private enum Field: Hashable { case name, link }
+
     @ObservedObject var controller: VPNController
     @Environment(\.dismiss) private var dismiss
-    @FocusState private var subscriptionFocused: Bool
+    @FocusState private var focusedField: Field?
     var body: some View {
         VStack(alignment: .leading, spacing: 18) {
             AppWindowHeader(
@@ -130,7 +132,7 @@ struct ConnectionView: View {
             .controlSize(.large)
         }
         .padding(22)
-        .frame(width: 480, height: needsComponentInstallation ? 320 : (controller.isInitialSetup ? 420 : 540))
+        .frame(width: 480, height: needsComponentInstallation ? 320 : (showsServerPicker ? 540 : 420))
         .background(AppPalette.background)
         .preferredColorScheme(.dark)
         .buttonStyle(HoverButtonStyle())
@@ -140,15 +142,15 @@ struct ConnectionView: View {
         }))
         .onAppear {
             controller.showConnection = true
-            subscriptionFocused = controller.isInstalled && controller.candidateURL.isEmpty
+            if controller.isInstalled && controller.candidateURL.isEmpty { focusedField = .link }
             if needsComponentInstallation { controller.installInitialComponent() }
-            else if !controller.isInitialSetup { controller.testCandidateNodes() }
+            else if showsServerPicker { controller.testCandidateNodes() }
         }
         .onChange(of: controller.isInstalled) { installed in
-            if installed && controller.isInitialSetup { subscriptionFocused = true }
+            if installed && controller.isInitialSetup { focusedField = .link }
         }
         .onChange(of: controller.candidateID) {
-            if !controller.isBusy { controller.probeCandidateNode($0) }
+            if showsServerPicker && !controller.isBusy { controller.probeCandidateNode($0) }
         }
         .onChange(of: controller.showConnection) { presented in
             if !presented { dismiss() }
@@ -157,6 +159,7 @@ struct ConnectionView: View {
     }
 
     private var needsComponentInstallation: Bool { controller.isInitialSetup && !controller.isInstalled }
+    private var showsServerPicker: Bool { !controller.isInitialSetup && !controller.addingSubscription }
 
     private var primaryActionTitle: String {
         if needsComponentInstallation {
@@ -171,26 +174,24 @@ struct ConnectionView: View {
         ScrollView {
             VStack(alignment: .leading, spacing: 14) {
                 VStack(alignment: .leading, spacing: 10) {
-                    TextField("Name (optional)", text: $controller.candidateName)
+                    connectionField(.name) {
+                        TextField("Name (optional)", text: $controller.candidateName)
+                    }
                     Text("Connection link").font(.callout.weight(.semibold))
-                    SecureField("HTTPS, VLESS or Hysteria 2", text: $controller.candidateURL)
-                        .textFieldStyle(.plain)
-                        .padding(12)
-                        .background(.white.opacity(0.065), in: RoundedRectangle(cornerRadius: 10))
-                        .overlay(RoundedRectangle(cornerRadius: 10).stroke(subscriptionFocused ? AppPalette.blue.opacity(0.8) : .white.opacity(0.08), lineWidth: 1))
-                        .accessibilityLabel("HTTPS subscription URL, VLESS link or Hysteria 2 link")
-                        .focused($subscriptionFocused)
-                        .modifier(InteractiveHover())
-                    Text(controller.isInitialSetup
-                         ? "The first server is selected automatically."
-                         : "Your connection stays active until you save.")
-                        .font(.caption).foregroundStyle(.secondary)
+                    connectionField(.link) {
+                        SecureField("HTTPS, VLESS or Hysteria 2", text: $controller.candidateURL)
+                            .accessibilityLabel("HTTPS subscription URL, VLESS link or Hysteria 2 link")
+                    }
+                    if !showsServerPicker {
+                        Text("The first server is selected automatically.")
+                            .font(.caption).foregroundStyle(.secondary)
+                    }
                 }
                 .padding(16)
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .background(.white.opacity(0.04), in: RoundedRectangle(cornerRadius: 14))
 
-                if !controller.isInitialSetup {
+                if showsServerPicker {
                     VStack(alignment: .leading, spacing: 10) {
                         HStack {
                             Text("Server").font(.callout.weight(.semibold))
@@ -199,6 +200,7 @@ struct ConnectionView: View {
                                 .controlSize(.small)
                                 .help("Reload servers from your subscription")
                                 .accessibilityLabel("Reload servers")
+                                .disabled(controller.candidateURL.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                         }
                         Picker("Server", selection: $controller.candidateID) {
                             Text("Choose a server").tag(Optional<String>.none)
@@ -245,8 +247,8 @@ struct ConnectionView: View {
                         .frame(maxWidth: .infinity, alignment: .leading)
                 }
                 .disclosureGroupStyle(AppDisclosureStyle())
-                if !controller.addingSubscription, let date = controller.state.lastRefresh {
-                    Text("Last saved: \(date.formatted())").font(.caption).foregroundStyle(.secondary)
+                if let date = controller.editingSubscriptionLastRefresh {
+                    Text("Last refreshed: \(date.formatted())").font(.caption).foregroundStyle(.secondary)
                 }
                 if !controller.isBusy && !controller.failureReport.isEmpty {
                     Text(controller.message).font(.caption).foregroundStyle(.secondary)
@@ -258,6 +260,20 @@ struct ConnectionView: View {
             .frame(maxWidth: .infinity, alignment: .leading)
         }
         .scrollIndicators(.never)
+    }
+
+    private func connectionField<Content: View>(_ field: Field, @ViewBuilder content: () -> Content) -> some View {
+        content()
+            .textFieldStyle(.plain)
+            .focused($focusedField, equals: field)
+            .padding(12)
+            .background(.white.opacity(0.065), in: RoundedRectangle(cornerRadius: 10))
+            .overlay {
+                RoundedRectangle(cornerRadius: 10)
+                    .stroke(focusedField == field ? AppPalette.blue.opacity(0.8) : .white.opacity(0.08), lineWidth: 1)
+                    .allowsHitTesting(false)
+            }
+            .modifier(InteractiveHover())
     }
 }
 
@@ -301,7 +317,14 @@ struct SettingsView: View {
                     subscriptionsSection
 
                     VStack(alignment: .leading, spacing: 12) {
-                        Text("Updates").font(.headline)
+                        HStack {
+                            Text("Updates").font(.headline)
+                            Spacer()
+                            Text("v\(VPNController.releaseVersion)")
+                                .font(.caption.monospacedDigit())
+                                .foregroundStyle(.secondary)
+                                .accessibilityLabel("Installed version \(VPNController.releaseVersion)")
+                        }
                         Button("Check for updates…") { updater.check() }
                             .disabled(!updater.available)
                         Toggle("Receive beta updates", isOn: Binding(
@@ -422,6 +445,17 @@ struct SettingsView: View {
                     .disabled(controller.needsUpgrade)
                 }
             }
+            Picker("Refresh subscriptions", selection: Binding(
+                get: { controller.subscriptionRefreshInterval },
+                set: { controller.setSubscriptionRefreshInterval($0) }
+            )) {
+                ForEach(SubscriptionRefreshInterval.allCases, id: \.self) { interval in
+                    Text(interval.title).tag(interval)
+                }
+            }
+            .modifier(InteractiveHover())
+            Text("Updates HTTPS subscriptions while matveevVpn is running.")
+                .font(.caption).foregroundStyle(.secondary)
             if controller.isInitialSetup {
                 Text("Add a subscription to see its servers.").font(.caption).foregroundStyle(.secondary)
             } else {
@@ -439,6 +473,9 @@ struct SettingsView: View {
                     .disabled(controller.showConnection || controller.needsUpgrade)
                     removeSubscriptionButton(nil, name: controller.state.activeSubscriptionName)
                 }
+                if let active = controller.activeSubscription {
+                    SubscriptionRefreshStatus(controller: controller, profileID: active.id)
+                }
                 ForEach(controller.state.otherSubscriptions ?? []) { profile in
                     Divider()
                     HStack {
@@ -449,6 +486,7 @@ struct SettingsView: View {
                             .disabled(controller.showConnection || controller.needsUpgrade)
                         removeSubscriptionButton(profile.id, name: profile.displayName)
                     }
+                    SubscriptionRefreshStatus(controller: controller, profileID: profile.id)
                 }
             }
             if controller.isBusy {
@@ -474,5 +512,27 @@ struct SettingsView: View {
         .disabled(controller.showConnection || controller.needsUpgrade)
         .help("Remove subscription")
         .accessibilityLabel("Remove \(name)")
+    }
+}
+
+struct SubscriptionRefreshStatus: View {
+    @ObservedObject var controller: VPNController
+    let profileID: UUID
+    @Environment(\.openWindow) private var openWindow
+
+    var body: some View {
+        if let issue = controller.subscriptionRefreshIssues[profileID] {
+            HStack {
+                Text(issue.message).font(.caption).foregroundStyle(.secondary)
+                if issue == .serverMissing {
+                    Spacer(minLength: 4)
+                    Button("Choose server…") {
+                        controller.openSetup(editing: profileID, reload: true)
+                        openWindow(id: "connection")
+                    }
+                    .disabled(controller.isBusy || controller.showConnection || controller.needsUpgrade)
+                }
+            }
+        }
     }
 }

@@ -7,7 +7,24 @@ import CryptoKit
 
 @MainActor
 final class VPNController: ObservableObject {
-    static let releaseVersion = "1.4.3-beta.8"
+    enum SubscriptionRefreshIssue {
+        case failed, serverMissing
+
+        var message: String {
+            switch self {
+            case .failed: return "Could not refresh. Using the saved servers."
+            case .serverMissing: return "The provider removed the selected server."
+            }
+        }
+    }
+
+    struct NodeTestProgress {
+        let nodeIDs: Set<String>
+        var completed = 0
+        var total: Int { nodeIDs.count }
+    }
+
+    static let releaseVersion = "1.4.3-beta.9"
     @Published var isBusy = false
     @Published private(set) var isRecovering = false
     @Published private(set) var isStoppingRecovery = false
@@ -27,17 +44,25 @@ final class VPNController: ObservableObject {
     @Published var candidateURL = ""
     @Published var candidateName = ""
     @Published private(set) var addingSubscription = false
+    @Published private(set) var editingSubscriptionID: UUID?
     @Published var candidateNodes: [VPNNode] = []
     @Published var candidateID: String?
     @Published var launchAtLogin = SMAppService.mainApp.status == .enabled
     @Published var probeResults: [String: NodeProbeResult] = [:]
     @Published var testingNodes = false
+    @Published private(set) var allNodeTestProgress: NodeTestProgress?
+    @Published private(set) var subscriptionRefreshInterval: SubscriptionRefreshInterval
+    @Published private(set) var subscriptionRefreshIssues: [UUID: SubscriptionRefreshIssue] = [:]
     @Published var notificationsEnabled = UserDefaults.standard.bool(forKey: "failureNotifications")
     @Published var autoFailoverEnabled = true
     @Published var happCompatibilityEnabled = false
     private var candidateSubscription = ""
+    private var candidateLastRefresh: Date?
     private var loadedURL = ""
     private let store: StateStore
+    private let defaults: UserDefaults
+    private let subscriptionClock: () -> Date
+    private let legacySubscriptionID = UUID()
     private let service = SystemService()
     private let coordinator: ConfigurationCoordinator
     private let adBlockRuleStore = AdBlockRuleStore()
@@ -47,6 +72,9 @@ final class VPNController: ObservableObject {
     private var pendingConnectionFailure = false
     private var connectionCheck: Task<Void, Never>?
     private var nodeProbe: Task<Void, Never>?
+    private var nodeBatch: Task<Void, Never>?
+    private var subscriptionRefreshTask: Task<Void, Never>?
+    private var subscriptionRetryAfter: [UUID: Date] = [:]
     private var healthCheck: Task<Void, Never>?
     private var recoveryTask: Task<Void, Never>?
     private var adBlockRefresh: Task<Void, Never>?
@@ -63,8 +91,12 @@ final class VPNController: ObservableObject {
     private static let failoverWindow: TimeInterval = 10 * 60
     private static let recoveryRetryInterval: TimeInterval = 30
 
-    init(store: StateStore = StateStore()) {
+    init(store: StateStore = StateStore(), defaults: UserDefaults = .standard, subscriptionClock: @escaping () -> Date = Date.init) {
         self.store = store
+        self.defaults = defaults
+        self.subscriptionClock = subscriptionClock
+        defaults.register(defaults: ["subscriptionRefreshHours": SubscriptionRefreshInterval.everySixHours.rawValue])
+        subscriptionRefreshInterval = SubscriptionRefreshInterval(rawValue: defaults.integer(forKey: "subscriptionRefreshHours")) ?? .everySixHours
         coordinator = ConfigurationCoordinator(store: store)
         _ = AppUpdater.shared
         UserDefaults.standard.register(defaults: ["automaticFailover": true, "happSubscriptionCompatibility": false])
@@ -90,7 +122,10 @@ final class VPNController: ObservableObject {
         AppLogger.shared.write("app \(Self.releaseVersion) started; automatic failover \(autoFailoverEnabled ? "enabled" : "disabled")")
         timer = Timer.scheduledTimer(withTimeInterval: 2, repeats: true) { [weak self] _ in
             guard let controller = self else { return }
-            Task { @MainActor in controller.refresh() }
+            Task { @MainActor in
+                controller.refresh()
+                controller.refreshSubscriptionsIfNeeded()
+            }
         }
     }
 
@@ -165,9 +200,35 @@ final class VPNController: ObservableObject {
             scheduleAdBlockRefreshIfNeeded()
         }
     }
-    func openSetup(adding: Bool = false) {
-        if !showConnection { prepareConnection(adding: adding) }
-        showConnection = true
+    var activeSubscription: SavedSubscription? {
+        state.activeSubscription(legacyID: legacySubscriptionID)
+    }
+
+    var savedSubscriptions: [SavedSubscription] {
+        (activeSubscription.map { [$0] } ?? []) + (state.otherSubscriptions ?? [])
+    }
+
+    var editingInactiveSubscription: Bool {
+        editingSubscriptionID != nil && editingSubscriptionID != activeSubscription?.id
+    }
+
+    var editingSubscriptionLastRefresh: Date? {
+        editingSubscriptionID.flatMap { subscription(withID: $0)?.lastRefresh }
+    }
+
+    private func subscription(withID id: UUID) -> SavedSubscription? {
+        if let activeSubscription, activeSubscription.id == id { return activeSubscription }
+        return state.otherSubscriptions?.first { $0.id == id }
+    }
+
+    func openSetup(adding: Bool = false, editing id: UUID? = nil, reload: Bool = false) {
+        if !showConnection {
+            let profile = id.flatMap { subscription(withID: $0) }
+            if id != nil && profile == nil { return }
+            prepareConnection(adding: adding, profile: profile)
+            showConnection = true
+            if reload { fetchSubscription() }
+        }
     }
     var selectedNode: VPNNode? {
         availableNodes.first { $0.id == state.selectedNodeID }
@@ -299,9 +360,18 @@ final class VPNController: ObservableObject {
         next.rules.adBlockingEnabled = adBlockingEnabled
         perform { deadline in try await self.commit(next, until: deadline); self.rulesMessage = "Rules applied." }
     }
-    func selectNode(_ id: String) {
-        guard state.selectedNodeID != id || !state.desiredOn || !isRunning else { return }
+    func selectNode(_ id: String, in subscriptionID: UUID? = nil) {
         var next = state
+        if let subscriptionID, subscriptionID != activeSubscription?.id {
+            guard !showConnection, !needsUpgrade,
+                  let profile = state.otherSubscriptions?.first(where: { $0.id == subscriptionID }),
+                  let nodes = try? Subscription.nodes(profile.content),
+                  nodes.contains(where: { $0.id == id }) else { return }
+            next.archiveActiveSubscription(legacyID: legacySubscriptionID)
+            next.activateSubscription(profile)
+        } else {
+            guard state.selectedNodeID != id || !state.desiredOn || !isRunning else { return }
+        }
         next.selectedNodeID = id
         next.desiredOn = true
         perform("Connect to server") { deadline in
@@ -309,15 +379,18 @@ final class VPNController: ObservableObject {
             self.probeCandidateNode(id)
         }
     }
-    private func prepareConnection(adding: Bool = false) {
+    private func prepareConnection(adding: Bool = false, profile: SavedSubscription? = nil) {
+        let profile = adding ? nil : profile ?? activeSubscription
         addingSubscription = adding
-        happCompatibilityEnabled = adding ? false : state.subscriptionHappCompatibility ?? legacyHappCompatibility
-        candidateName = adding ? "" : state.subscriptionName ?? ""
-        candidateURL = adding ? "" : state.subscriptionURL
+        editingSubscriptionID = profile?.id
+        happCompatibilityEnabled = adding ? false : profile?.happCompatibility ?? legacyHappCompatibility
+        candidateName = profile?.name ?? ""
+        candidateURL = profile?.url ?? ""
         loadedURL = candidateURL
-        candidateSubscription = adding ? "" : state.subscription
-        candidateNodes = adding ? [] : availableNodes
-        candidateID = adding ? nil : state.selectedNodeID
+        candidateSubscription = profile?.content ?? ""
+        candidateLastRefresh = profile?.lastRefresh
+        candidateNodes = (try? Subscription.nodes(candidateSubscription)) ?? []
+        candidateID = profile?.selectedNodeID
     }
     var isInitialSetup: Bool { state.subscription.isEmpty }
 
@@ -334,7 +407,11 @@ final class VPNController: ObservableObject {
 
     var canApplySubscription: Bool {
         let input = candidateURL.trimmingCharacters(in: .whitespacesAndNewlines)
-        return !input.isEmpty && (input != loadedURL || candidateID != nil)
+        if input.isEmpty {
+            return editingSubscriptionID != nil && loadedURL.isEmpty && !candidateSubscription.isEmpty && candidateID != nil
+                && editingSubscriptionID.flatMap { subscription(withID: $0)?.url } == ""
+        }
+        return input != loadedURL || candidateID != nil
     }
 
     func fetchSubscription() {
@@ -347,11 +424,24 @@ final class VPNController: ObservableObject {
 
     private func loadCandidateSubscription(_ input: String, useHappCompatibility: Bool) async throws {
         message = "Loading subscription…"
+        let (decoded, nodes) = try await loadSubscription(input, useHappCompatibility: useHappCompatibility)
+        let original = editingSubscriptionID.flatMap { subscription(withID: $0) }
+        let originalNodes = original.flatMap { try? Subscription.nodes($0.content) } ?? []
+        let old = originalNodes.first { $0.id == original?.selectedNodeID }
+        candidateSubscription = decoded
+        candidateLastRefresh = subscriptionClock()
+        candidateNodes = nodes
+        candidateID = old == nil ? nodes.first?.id : old.flatMap { Subscription.matchingNode($0, in: nodes)?.id }
+        candidateURL = input
+        loadedURL = input
+    }
+
+    private func loadSubscription(_ input: String, useHappCompatibility: Bool) async throws -> (String, [VPNNode]) {
         let data: Data
         if Subscription.linkProtocol(input) != nil {
             data = Data(input.utf8)
         } else {
-            guard let url = URL(string: input), url.scheme == "https", url.host != nil else {
+            guard let url = Subscription.httpsURL(input) else {
                 throw VPNError.message("Enter an HTTPS subscription URL, VLESS link or Hysteria 2 link.")
             }
             let deviceID = useHappCompatibility ? Self.happDeviceID(for: url) : nil
@@ -369,14 +459,7 @@ final class VPNController: ObservableObject {
                 : "This provider requires Happ subscription compatibility. Enable it and reload the subscription."
             throw VPNError.message(message)
         }
-        let old = addingSubscription ? nil : availableNodes.first { $0.id == state.selectedNodeID }
-        let fallback = nodes.filter { $0.name == old?.name && $0.host == old?.host && $0.port == old?.port }
-        let matched = nodes.first { $0.id == old?.id } ?? (fallback.count == 1 ? fallback.first : nil)
-        self.candidateSubscription = decoded
-        self.candidateNodes = nodes
-        self.candidateID = matched?.id ?? (old == nil ? nodes.first?.id : nil)
-        self.candidateURL = input
-        self.loadedURL = input
+        return (decoded, nodes)
     }
     func setHappCompatibility(_ enabled: Bool) {
         happCompatibilityEnabled = enabled
@@ -406,8 +489,8 @@ final class VPNController: ObservableObject {
         let name = candidateName.trimmingCharacters(in: .whitespacesAndNewlines)
         let useHappCompatibility = happCompatibilityEnabled
         perform(isInstalled ? "Apply subscription" : "Install and connect") { deadline in
-            if (self.addingSubscription && input == self.state.subscriptionURL) ||
-                self.state.otherSubscriptions?.contains(where: { $0.url == input }) == true {
+            let editedID = self.editingSubscriptionID
+            if !input.isEmpty && self.savedSubscriptions.contains(where: { $0.id != editedID && $0.url == input }) {
                 throw VPNError.message("This subscription is already saved.")
             }
             if input != self.loadedURL || self.candidateSubscription.isEmpty {
@@ -417,22 +500,32 @@ final class VPNController: ObservableObject {
                 throw VPNError.message("Your previous node is missing. Choose a replacement.")
             }
             var next = self.state
+            let profile = SavedSubscription(id: editedID ?? UUID(), name: name.isEmpty ? nil : name,
+                                            url: input, content: self.candidateSubscription, selectedNodeID: selectedID,
+                                            lastRefresh: self.candidateLastRefresh, happCompatibility: useHappCompatibility)
+            if self.editingInactiveSubscription {
+                guard let index = next.otherSubscriptions?.firstIndex(where: { $0.id == editedID }) else {
+                    throw VPNError.message("This subscription was removed.")
+                }
+                next.otherSubscriptions?[index] = profile
+                try self.store.save(next)
+                self.state = next
+                self.clearSubscriptionRefreshIssue(for: profile.id)
+                self.showConnection = false
+                return
+            }
             if self.addingSubscription {
                 if next.subscriptionHappCompatibility == nil {
                     next.subscriptionHappCompatibility = self.legacyHappCompatibility
                 }
-                next.archiveActiveSubscription()
-                next.subscriptionID = UUID()
+                next.archiveActiveSubscription(legacyID: self.legacySubscriptionID)
+                next.desiredOn = true
             }
-            next.subscriptionName = name.isEmpty ? nil : name
-            next.subscriptionHappCompatibility = useHappCompatibility
-            next.subscriptionURL = input
-            next.subscription = self.candidateSubscription
-            next.selectedNodeID = selectedID
-            next.lastRefresh = Date()
+            next.activateSubscription(profile)
             if !self.isInstalled || self.state.selectedNodeID == nil { next.desiredOn = true }
             self.message = self.isInstalled ? "Applying subscription…" : "Installing the system component…"
             try await self.commit(next, until: deadline)
+            self.clearSubscriptionRefreshIssue(for: profile.id)
             self.showConnection = false
             self.probeCandidateNode(selectedID)
         }
@@ -442,7 +535,7 @@ final class VPNController: ObservableObject {
         guard !showConnection, !needsUpgrade,
               let profile = state.otherSubscriptions?.first(where: { $0.id == id }) else { return }
         var next = state
-        next.archiveActiveSubscription()
+        next.archiveActiveSubscription(legacyID: legacySubscriptionID)
         next.activateSubscription(profile)
         perform("Switch subscription") { deadline in
             try await self.commit(next, until: deadline)
@@ -453,21 +546,131 @@ final class VPNController: ObservableObject {
 
     // A nil ID refers to the active subscription, including older settings.
     func removeSubscription(_ id: UUID?) {
-        guard !showConnection, !needsUpgrade, !isInitialSetup else { return }
+        guard !showConnection, !needsUpgrade, let active = activeSubscription else { return }
         var next = state
-        if let id {
+        if let id, id != active.id {
             guard next.otherSubscriptions?.contains(where: { $0.id == id }) == true else { return }
             next.otherSubscriptions?.removeAll { $0.id == id }
             perform("Remove subscription") { _ in
                 try self.store.save(next)
                 self.state = next
+                self.clearSubscriptionRefreshIssue(for: id)
             }
         } else {
             next.activateSubscription(next.otherSubscriptions?.last)
             perform("Remove active subscription") { deadline in
                 try await self.commit(next, until: deadline)
+                self.clearSubscriptionRefreshIssue(for: active.id)
+                if self.isInitialSetup { self.openSetup() }
             }
         }
+    }
+
+    func setSubscriptionRefreshInterval(_ interval: SubscriptionRefreshInterval) {
+        guard interval != subscriptionRefreshInterval else { return }
+        subscriptionRefreshInterval = interval
+        defaults.set(interval.rawValue, forKey: "subscriptionRefreshHours")
+        subscriptionRefreshTask?.cancel()
+        subscriptionRetryAfter.removeAll()
+        refreshSubscriptionsIfNeeded()
+    }
+
+    func refreshSubscriptionsIfNeeded() {
+        guard subscriptionRefreshTask == nil, canApplySubscriptionRefresh, subscriptionRefreshInterval != .off else { return }
+        let now = subscriptionClock()
+        let due = savedSubscriptions.filter {
+            Subscription.httpsURL($0.url) != nil &&
+                subscriptionRefreshInterval.isDue(since: $0.lastRefresh, at: now) &&
+                now >= (subscriptionRetryAfter[$0.id] ?? .distantPast)
+        }
+        guard !due.isEmpty else { return }
+        subscriptionRefreshTask = Task {
+            defer { subscriptionRefreshTask = nil }
+            for profile in due {
+                guard !Task.isCancelled, canApplySubscriptionRefresh else { return }
+                guard subscription(withID: profile.id) == profile else { continue }
+                await refreshSubscription(profile)
+            }
+        }
+    }
+
+    private var canApplySubscriptionRefresh: Bool {
+        !loadFailed && !isBusy && !showConnection && !needsUpgrade && recoveryTask == nil
+    }
+
+    private func refreshSubscription(_ profile: SavedSubscription) async {
+        do {
+            let (content, nodes) = try await loadSubscription(profile.url, useHappCompatibility: profile.happCompatibility ?? legacyHappCompatibility)
+            guard !Task.isCancelled, canApplySubscriptionRefresh, subscription(withID: profile.id) == profile else { return }
+            let old = try Subscription.nodes(profile.content).first { $0.id == profile.selectedNodeID }
+            let selected = profile.selectedNodeID == nil ? nodes.first : old.flatMap { Subscription.matchingNode($0, in: nodes) }
+            guard let selected else {
+                recordSubscriptionRefreshIssue(.serverMissing, for: profile.id)
+                return
+            }
+            let refreshed = SavedSubscription(id: profile.id, name: profile.name, url: profile.url, content: content,
+                                              selectedNodeID: selected.id, lastRefresh: subscriptionClock(),
+                                              happCompatibility: profile.happCompatibility)
+            var next = state
+            if activeSubscription?.id == profile.id {
+                next.activateSubscription(refreshed)
+                // Only the selected server's connection parameters affect the generated config.
+                let oldLink = old.flatMap { subscriptionLink($0, in: profile.content) }
+                let newLink = subscriptionLink(selected, in: content)
+                if oldLink != newLink {
+                    guard isInstalled, !isConnecting else {
+                        subscriptionRetryAfter[profile.id] = subscriptionClock().addingTimeInterval(60)
+                        return
+                    }
+                    try await applyActiveSubscriptionRefresh(next)
+                } else {
+                    try store.save(next)
+                    state = next
+                }
+            } else if let index = next.otherSubscriptions?.firstIndex(where: { $0.id == profile.id }) {
+                next.otherSubscriptions?[index] = refreshed
+                try store.save(next)
+                state = next
+            }
+            clearSubscriptionRefreshIssue(for: profile.id)
+            refresh()
+        } catch {
+            guard !Task.isCancelled, subscription(withID: profile.id) == profile else { return }
+            recordSubscriptionRefreshIssue(.failed, for: profile.id)
+            AppLogger.shared.write("Automatic subscription refresh failed: \(error.localizedDescription)")
+        }
+    }
+
+    private func applyActiveSubscriptionRefresh(_ next: SavedState) async throws {
+        let previousMessage = message
+        isBusy = true
+        message = "Updating subscription…"
+        defer {
+            message = previousMessage
+            isBusy = false
+        }
+        // Once deployment starts, finish the transaction even if the interval changes.
+        let deployment = Task { try await self.commit(next, until: Date().addingTimeInterval(SystemService.operationTimeout)) }
+        do { try await deployment.value }
+        catch {
+            if let recovered = try? store.load() { state = recovered }
+            recoverySuppressedUntil = Date().addingTimeInterval(30)
+            throw error
+        }
+    }
+
+    private func subscriptionLink(_ node: VPNNode, in content: String) -> Substring? {
+        content.split(whereSeparator: \.isNewline)[node.index - 1].split(separator: "#", maxSplits: 1).first
+    }
+
+    private func recordSubscriptionRefreshIssue(_ issue: SubscriptionRefreshIssue, for id: UUID) {
+        subscriptionRefreshIssues[id] = issue
+        subscriptionRetryAfter[id] = subscriptionClock().addingTimeInterval(15 * 60)
+    }
+
+    private func clearSubscriptionRefreshIssue(for id: UUID) {
+        subscriptionRefreshIssues.removeValue(forKey: id)
+        subscriptionRetryAfter.removeValue(forKey: id)
     }
     func setLogin(_ enabled: Bool) {
         do {
@@ -563,31 +766,63 @@ final class VPNController: ObservableObject {
         startNodeTest(availableNodes)
     }
 
+    func testAllNodes() {
+        guard allNodeTestProgress == nil else { return }
+        var seen = Set<String>()
+        let nodes = savedSubscriptions
+            .flatMap { (try? Subscription.nodes($0.content)) ?? [] }
+            .filter { seen.insert($0.id).inserted }
+        guard !nodes.isEmpty else { return }
+        nodeBatch?.cancel()
+        probeResults = probeResults.filter { !seen.contains($0.key) }
+        startNodeTest(nodes, progress: NodeTestProgress(nodeIDs: seen))
+    }
+
     func testCandidateNodes() {
         startNodeTest(candidateNodes)
     }
 
-    private func startNodeTest(_ nodes: [VPNNode]) {
-        guard !testingNodes else { return }
-        guard !nodes.isEmpty else { return }
-        let deadline = Date().addingTimeInterval(SystemService.operationTimeout)
+    private func startNodeTest(_ nodes: [VPNNode], progress: NodeTestProgress? = nil) {
+        guard !nodes.isEmpty, progress != nil || !testingNodes else { return }
+        let previousBatch = nodeBatch
+        let deadline = progress == nil ? Date().addingTimeInterval(SystemService.operationTimeout) : nil
+        allNodeTestProgress = progress
         testingNodes = true
         AppLogger.shared.write("node latency check started; count=\(nodes.count)")
-        Task {
-            for node in nodes { self.probeResults.removeValue(forKey: node.id) }
+        nodeBatch = Task {
+            await previousBatch?.value
+            guard !Task.isCancelled else { return }
+            var progress = progress
+            if progress == nil {
+                let measuredIDs = Set(nodes.map(\.id))
+                probeResults = probeResults.filter { !measuredIDs.contains($0.key) }
+            }
+            var reachable = 0
             await withTaskGroup(of: (String, NodeProbeResult).self) { group in
                 var iterator = nodes.makeIterator()
-                for _ in 0..<4 {
-                    if let node = iterator.next() { group.addTask { (node.id, await NodeProbe.measure(node, timeout: min(5, deadline.timeIntervalSinceNow))) } }
+                func enqueue() {
+                    guard !Task.isCancelled, let node = iterator.next() else { return }
+                    let timeout = deadline.map { min(5, $0.timeIntervalSinceNow) } ?? 5
+                    guard timeout > 0 else { return }
+                    group.addTask { (node.id, await NodeProbe.measure(node, timeout: timeout)) }
                 }
+                for _ in 0..<4 { enqueue() }
                 for await (id, result) in group {
+                    guard !Task.isCancelled else { break }
                     self.probeResults[id] = result
-                    if Date() < deadline, let node = iterator.next() { group.addTask { (node.id, await NodeProbe.measure(node, timeout: min(5, deadline.timeIntervalSinceNow))) } }
+                    if result.isReachable { reachable += 1 }
+                    if progress != nil {
+                        progress?.completed += 1
+                        allNodeTestProgress = progress
+                    }
+                    enqueue()
                 }
             }
-            let reachable = nodes.filter { self.probeResults[$0.id]?.isReachable == true }.count
+            guard !Task.isCancelled else { return }
             AppLogger.shared.write("node latency check completed; reachable=\(reachable)/\(nodes.count)")
             self.testingNodes = false
+            self.allNodeTestProgress = nil
+            self.nodeBatch = nil
         }
     }
     private func probeNode(_ id: String) async {
@@ -595,7 +830,7 @@ final class VPNController: ObservableObject {
             return
         }
         let result = await NodeProbe.measure(node)
-        guard !Task.isCancelled else { return }
+        guard !Task.isCancelled, allNodeTestProgress?.nodeIDs.contains(id) != true else { return }
         probeResults[id] = result
         AppLogger.shared.write("node probe \(id.prefix(8)): \(result.displayText)")
     }
@@ -971,6 +1206,8 @@ final class VPNController: ObservableObject {
             try self.store.finishTransaction()
             UserDefaults.standard.removeObject(forKey: "automaticFailoverSwitchTimestamps")
             UserDefaults.standard.removeObject(forKey: "happSubscriptionCompatibility")
+            self.subscriptionRefreshIssues.removeAll()
+            self.subscriptionRetryAfter.removeAll()
             self.happCompatibilityEnabled = false
             self.setLogin(false)
             self.setNotifications(false)

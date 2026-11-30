@@ -92,6 +92,19 @@ struct VPNNode: Identifiable, Hashable {
 }
 
 enum Subscription {
+    static func httpsURL(_ input: String) -> URL? {
+        guard let url = URL(string: input), url.scheme == "https", url.host != nil else { return nil }
+        return url
+    }
+
+    static func matchingNode(_ old: VPNNode, in nodes: [VPNNode]) -> VPNNode? {
+        if let exact = nodes.first(where: { $0.id == old.id }) { return exact }
+        let matches = nodes.filter {
+            $0.name == old.name && $0.host == old.host && $0.port == old.port && $0.vpnProtocol == old.vpnProtocol
+        }
+        return matches.count == 1 ? matches.first : nil
+    }
+
     static func linkProtocol(_ link: String) -> VPNProtocol? {
         guard let separator = link.range(of: "://") else { return nil }
         return VPNProtocol(scheme: String(link[..<separator.lowerBound]))
@@ -246,11 +259,13 @@ enum Subscription {
               let hysteria = stream["hysteriaSettings"] as? [String: Any],
               let auth = string(hysteria["auth"]), !auth.isEmpty else { return nil }
 
+        // Encode colons explicitly so Foundation treats the whole Happ auth as the Hysteria user.
+        let allowed = CharacterSet.urlUserAllowed.subtracting(CharacterSet(charactersIn: ":%"))
         var link = URLComponents()
         link.scheme = "hysteria2"
         link.host = host.contains(":") && !host.hasPrefix("[") ? "[\(host)]" : host
         link.port = port
-        link.user = auth
+        link.percentEncodedUser = auth.addingPercentEncoding(withAllowedCharacters: allowed)
         link.fragment = remarks.flatMap { $0.isEmpty ? nil : $0 } ?? string(outbound["tag"]) ?? "Hysteria 2"
         let tls = stream["tlsSettings"] as? [String: Any] ?? [:]
         var query: [URLQueryItem] = []
@@ -317,7 +332,27 @@ enum Subscription {
     }
 }
 
-struct SavedSubscription: Codable, Identifiable {
+enum SubscriptionRefreshInterval: Int, CaseIterable {
+    case off = 0
+    case hourly = 1
+    case everySixHours = 6
+    case daily = 24
+
+    var title: String {
+        switch self {
+        case .off: return "Off"
+        case .hourly: return "1 hour"
+        case .everySixHours: return "6 hours"
+        case .daily: return "24 hours"
+        }
+    }
+
+    func isDue(since lastRefresh: Date?, at now: Date) -> Bool {
+        self != .off && (lastRefresh.map { now.timeIntervalSince($0) >= TimeInterval(rawValue * 3_600) } ?? true)
+    }
+}
+
+struct SavedSubscription: Codable, Identifiable, Equatable {
     let id: UUID
     let name: String?
     let url: String
@@ -352,14 +387,18 @@ struct SavedState: Codable {
 
     var activeSubscriptionName: String { SavedSubscription.displayName(subscriptionName, url: subscriptionURL) }
 
-    mutating func archiveActiveSubscription() {
-        guard !subscription.isEmpty else { return }
-        var saved = otherSubscriptions ?? []
-        saved.append(SavedSubscription(id: subscriptionID ?? UUID(), name: subscriptionName,
-                                       url: subscriptionURL, content: subscription,
-                                       selectedNodeID: selectedNodeID, lastRefresh: lastRefresh,
-                                       happCompatibility: subscriptionHappCompatibility))
-        otherSubscriptions = saved
+    func activeSubscription(legacyID: UUID) -> SavedSubscription? {
+        guard !subscription.isEmpty else { return nil }
+        return SavedSubscription(id: subscriptionID ?? legacyID, name: subscriptionName,
+                                 url: subscriptionURL, content: subscription,
+                                 selectedNodeID: selectedNodeID, lastRefresh: lastRefresh,
+                                 happCompatibility: subscriptionHappCompatibility)
+    }
+
+    mutating func archiveActiveSubscription(legacyID: UUID = UUID()) {
+        guard let active = activeSubscription(legacyID: legacyID) else { return }
+        if otherSubscriptions == nil { otherSubscriptions = [] }
+        otherSubscriptions?.append(active)
     }
 
     mutating func activateSubscription(_ profile: SavedSubscription?) {

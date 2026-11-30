@@ -104,7 +104,7 @@ private struct ActionIconButton: View {
         Button(action: action) {
             Group {
                 if loading { ProgressView().controlSize(.small).tint(.white) }
-                else { Image(systemName: systemName).font(.system(size: 17, weight: .semibold)) }
+                else { Image(systemName: systemName).font(.system(size: 19, weight: .semibold)) }
             }
             .frame(width: 48, height: 48)
             .contentShape(RoundedRectangle(cornerRadius: 14))
@@ -119,7 +119,6 @@ private struct ActionIconButton: View {
             RoundedRectangle(cornerRadius: 14)
                 .stroke(Color.white.opacity(hovering && isEnabled ? 0.22 : 0), lineWidth: 1)
         }
-        .scaleEffect(hovering && isEnabled && !reduceMotion ? 1.045 : 1)
         .opacity(isEnabled ? 1 : 0.42)
         .animation(reduceMotion ? nil : .easeOut(duration: 0.12), value: hovering)
         .onHover { hovering = $0 }
@@ -133,10 +132,13 @@ private struct TrafficSummaryView: View {
     @ObservedObject var controller: VPNController
 
     var body: some View {
-        HStack(spacing: 10) {
+        HStack(spacing: 20) {
             speedMetric(monitor.downloadSpeed, title: "Download", icon: "arrow.down", activeColor: AppPalette.cyan)
             speedMetric(monitor.uploadSpeed, title: "Upload", icon: "arrow.up", activeColor: AppPalette.violet)
         }
+        .frame(maxWidth: .infinity)
+        .padding(.top, 10)
+        .overlay(alignment: .top) { Divider() }
     }
 
     private func speedText(_ value: Double) -> String {
@@ -148,19 +150,21 @@ private struct TrafficSummaryView: View {
     }
 
     private func speedMetric(_ value: Double, title: String, icon: String, activeColor: Color) -> some View {
-        VStack(alignment: .leading, spacing: 8) {
-            Label(title, systemImage: icon)
-                .font(.caption)
+        HStack(spacing: 5) {
+            Image(systemName: icon)
+                .foregroundStyle(activeColor)
+            Text(title)
                 .foregroundStyle(.secondary)
             Text(speedText(value))
-                .font(.system(size: 18, weight: .semibold, design: .rounded))
+                .fontWeight(.semibold)
                 .monospacedDigit()
-                .lineLimit(1)
-                .foregroundStyle(controller.hasVPNConnection ? activeColor : Color.secondary)
+                .foregroundStyle(controller.hasVPNConnection ? Color.primary : Color.secondary)
         }
-        .padding(14)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .background(.white.opacity(0.04), in: RoundedRectangle(cornerRadius: 16))
+        .font(.caption)
+        .lineLimit(1)
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(title)
+        .accessibilityValue(speedText(value))
     }
 }
 
@@ -315,120 +319,299 @@ private struct RoutingRulesView: View {
 }
 
 private struct NodeListView: View {
+    private enum ScrollAnchor { case top }
+
     @ObservedObject var controller: VPNController
     @Environment(\.openWindow) private var openWindow
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @State private var hoveringNodeID: String?
+    @State private var expandedSubscriptionIDs: Set<UUID> = []
+    @State private var subscriptionToRemove: SavedSubscription?
+    @State private var confirmingRemoval = false
+
+    private var subscriptionActionsDisabled: Bool {
+        controller.isBusy || controller.needsUpgrade || controller.showConnection
+    }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            HStack {
-                Text("Servers").font(.headline)
-                Text("\(controller.availableNodes.count)").font(.caption).foregroundStyle(.secondary)
-                Spacer()
-                Button("Change server…") {
-                    controller.openSetup()
-                    openWindow(id: "connection")
-                }
-                .buttonStyle(HoverButtonStyle())
-                .controlSize(.small)
-                .help("Open subscription and server settings")
-                .disabled(controller.isBusy)
-                if controller.testingNodes {
-                    ProgressView().controlSize(.small)
+        VStack(alignment: .leading, spacing: 8) {
+            let profiles = controller.savedSubscriptions
+            listHeader(profiles)
+            if let active = controller.activeSubscription {
+                if profiles.count > 1 {
+                    subscriptionList(profiles, activeID: active.id)
                 } else {
-                    Button { controller.testNodes() } label: { Image(systemName: "arrow.clockwise") }
-                        .buttonStyle(HoverButtonStyle())
+                    SubscriptionRefreshStatus(controller: controller, profileID: active.id)
                         .controlSize(.small)
-                        .help("Check server latency")
-                        .accessibilityLabel("Check server latency")
-                        .disabled(controller.isBusy)
+                    singleSubscriptionServers
                 }
-            }
-
-            if controller.availableNodes.isEmpty {
+            } else {
                 VStack(spacing: 12) {
                     Image(systemName: "network").font(.title).foregroundStyle(.secondary)
                     Text("Add your subscription to see servers.")
                         .font(.callout).foregroundStyle(.secondary)
                         .multilineTextAlignment(.center)
                     Button("Add subscription") {
-                        controller.openSetup()
-                        openWindow(id: "connection")
+                        openSetup()
                     }
                     .buttonStyle(HoverButtonStyle(prominent: true))
-                    .disabled(controller.isBusy)
+                    .disabled(subscriptionActionsDisabled)
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
-            } else {
-                if let selected = controller.selectedNode {
-                    nodeButton(selected, selected: true)
-                    Divider()
-                }
-                if controller.unselectedNodes.isEmpty {
-                    Text("No other servers in this subscription.")
-                        .font(.callout).foregroundStyle(.secondary)
-                        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-                } else {
-                    ScrollView {
-                        LazyVStack(spacing: 3) {
-                            ForEach(controller.unselectedNodes) { node in
-                                nodeButton(node, selected: false)
-                            }
-                        }
-                        .frame(maxWidth: .infinity)
-                    }
-                    // Unlike .hidden, .never removes the scroller gutter with a mouse attached.
-                    .scrollIndicators(.never)
-                }
             }
         }
         .frame(height: 320)
-        .onAppear { controller.testNodes() }
+        .onAppear {
+            if controller.savedSubscriptions.count > 1, let id = controller.activeSubscription?.id {
+                expandedSubscriptionIDs.insert(id)
+            }
+            controller.testNodes()
+        }
+        .onChange(of: controller.savedSubscriptions.map(\.id)) { ids in
+            expandedSubscriptionIDs.formIntersection(ids)
+        }
+        .onChange(of: controller.activeSubscription?.id) { id in
+            if controller.savedSubscriptions.count > 1, let id {
+                expandedSubscriptionIDs.insert(id)
+            }
+        }
+        .alert("Remove subscription?", isPresented: $confirmingRemoval, presenting: subscriptionToRemove) { profile in
+            Button("Remove", role: .destructive) { controller.removeSubscription(profile.id) }
+            Button("Cancel", role: .cancel) {}
+        } message: { profile in
+            if profile.id != controller.activeSubscription?.id {
+                Text("Remove \(profile.displayName) and its saved servers from this Mac?")
+            } else if let replacement = controller.state.otherSubscriptions?.last {
+                Text("Remove \(profile.displayName) and switch to \(replacement.displayName)?")
+            } else {
+                Text("Remove \(profile.displayName) and disconnect the VPN?")
+            }
+        }
     }
 
-    private func nodeButton(_ node: VPNNode, selected: Bool) -> some View {
-        let disabled = controller.isBusy || controller.needsUpgrade
-        let hovering = hoveringNodeID == node.id && !disabled
-        return Button { controller.selectNode(node.id) } label: {
-            HStack(spacing: 10) {
-                VStack(alignment: .leading, spacing: 4) {
-                    Text(node.name)
-                        .font(.system(size: 15, weight: .semibold))
-                        .lineLimit(2)
-                        .multilineTextAlignment(.leading)
-                    if let result = controller.probeResults[node.id] {
-                        Text(result.displayText).font(.caption).foregroundStyle(.secondary)
-                    }
-                }
-                Spacer(minLength: 0)
-                if selected {
-                    Image(systemName: "checkmark.circle.fill")
-                        .foregroundStyle(AppPalette.cyan)
-                } else {
-                    Image(systemName: "arrow.right")
-                        .font(.caption.weight(.semibold))
-                        .foregroundStyle(hovering ? Color.white : Color.secondary)
+    private func listHeader(_ profiles: [SavedSubscription]) -> some View {
+        HStack(spacing: 8) {
+            Text(profiles.count > 1 ? "Subscriptions" : "Servers").font(.headline)
+                .accessibilityAddTraits(.isHeader)
+            Spacer(minLength: 4)
+            if let progress = controller.allNodeTestProgress {
+                Text("\(progress.completed) / \(progress.total)")
+                    .font(.caption.monospacedDigit())
+                    .padding(.horizontal, 6)
+                    .frame(minWidth: 28, minHeight: 28)
+                    .background(.white.opacity(0.07), in: RoundedRectangle(cornerRadius: 8))
+                    .accessibilityLabel("\(progress.completed) of \(progress.total) servers checked")
+            } else if !profiles.isEmpty {
+                listAction("Ping all servers", icon: "stopwatch") {
+                    expandedSubscriptionIDs = Set(profiles.map(\.id))
+                    controller.testAllNodes()
                 }
             }
-            .padding(.horizontal, 12)
-            .padding(.vertical, 8)
-            .frame(maxWidth: .infinity, minHeight: 50, alignment: .leading)
-            .background(selected ? AppPalette.cyan.opacity(hovering ? 0.22 : 0.12) : Color.white.opacity(hovering ? 0.11 : 0.04), in: RoundedRectangle(cornerRadius: 10))
-            .overlay(RoundedRectangle(cornerRadius: 10).stroke(.white.opacity(hovering ? 0.16 : 0), lineWidth: 1))
-            .contentShape(RoundedRectangle(cornerRadius: 10))
+            if let profile = profiles.first {
+                listAction("Add subscription", icon: "plus") { openSetup(adding: true) }
+                    .disabled(subscriptionActionsDisabled)
+                if profiles.count == 1 {
+                    subscriptionMenu(profile, inHeader: true)
+                }
+            }
+        }
+        .frame(minHeight: 28)
+    }
+
+    private func listAction(_ title: String, icon: String, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Image(systemName: icon)
+                .font(.system(size: 13, weight: .semibold))
+                .frame(width: 28, height: 28)
+                .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
+        .modifier(InteractiveHover())
+        .background(.white.opacity(0.07), in: RoundedRectangle(cornerRadius: 8))
+        .help(title)
+        .accessibilityLabel(title)
+    }
+
+    @ViewBuilder
+    private var singleSubscriptionServers: some View {
+        let otherNodes = controller.unselectedNodes
+        if let selected = controller.selectedNode {
+            nodeButton(selected, subscriptionID: nil, selected: true)
+            Divider()
+        }
+        if otherNodes.isEmpty {
+            Text(controller.availableNodes.isEmpty ? "No servers in this subscription." : "No other servers in this subscription.")
+                .font(.callout).foregroundStyle(.secondary)
+                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+        } else {
+            ScrollView {
+                LazyVStack(spacing: 3) {
+                    ForEach(otherNodes) { node in
+                        nodeButton(node, subscriptionID: nil, selected: false)
+                    }
+                }
+                .frame(maxWidth: .infinity)
+            }
+            .scrollIndicators(.never)
+        }
+    }
+
+    private func subscriptionList(_ profiles: [SavedSubscription], activeID: UUID) -> some View {
+        ScrollViewReader { scroll in
+            ScrollView {
+                VStack(spacing: 0) {
+                    Color.clear.frame(height: 0).id(ScrollAnchor.top).accessibilityHidden(true)
+                    LazyVStack(alignment: .leading, spacing: 8) {
+                        ForEach(profiles) { profile in
+                            subscriptionGroup(profile, isActive: profile.id == activeID)
+                        }
+                    }
+                    .frame(maxWidth: .infinity)
+                }
+            }
+            // Unlike .hidden, .never removes the scroller gutter with a mouse attached.
+            .scrollIndicators(.never)
+            .onChange(of: activeID) { _ in scroll.scrollTo(ScrollAnchor.top, anchor: .top) }
+            .onChange(of: controller.state.selectedNodeID) { _ in scroll.scrollTo(ScrollAnchor.top, anchor: .top) }
+        }
+    }
+
+    private func subscriptionGroup(_ profile: SavedSubscription, isActive: Bool) -> some View {
+        let expanded = expandedSubscriptionIDs.contains(profile.id)
+        return LazyVStack(alignment: .leading, spacing: 0) {
+            subscriptionRow(profile, isActive: isActive, expanded: expanded)
+            if expanded {
+                SubscriptionRefreshStatus(controller: controller, profileID: profile.id)
+                    .controlSize(.small)
+                    .padding(.horizontal, 12)
+                savedServerRows(profile, isActive: isActive)
+            }
+        }
+        .background(.white.opacity(0.04))
+        .clipShape(RoundedRectangle(cornerRadius: 10))
+    }
+
+    @ViewBuilder
+    private func savedServerRows(_ profile: SavedSubscription, isActive: Bool) -> some View {
+        let nodes = isActive ? controller.availableNodes : ((try? Subscription.nodes(profile.content)) ?? [])
+        let selected = nodes.first { $0.id == profile.selectedNodeID }
+        let ordered = (selected.map { [$0] } ?? []) + nodes.filter { $0.id != profile.selectedNodeID }
+        ForEach(ordered) { node in
+            Divider()
+            nodeButton(node, subscriptionID: profile.id, selected: isActive && node.id == profile.selectedNodeID)
+        }
+        if nodes.isEmpty {
+            Text("No servers in this subscription.").font(.callout).foregroundStyle(.secondary)
+                .padding(12)
+        }
+    }
+
+    private func subscriptionRow(_ profile: SavedSubscription, isActive: Bool, expanded: Bool) -> some View {
+        let serverName = isActive ? controller.selectedNode?.name : nil
+        return HStack(spacing: 4) {
+            Button {
+                if expanded { expandedSubscriptionIDs.remove(profile.id) }
+                else { expandedSubscriptionIDs.insert(profile.id) }
+            } label: {
+                HStack(spacing: 8) {
+                    Image(systemName: expanded ? "chevron.down" : "chevron.right")
+                        .font(.caption.weight(.semibold))
+                        .frame(width: 10)
+                        .accessibilityHidden(true)
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(profile.displayName).font(.callout.weight(.semibold)).lineLimit(1)
+                        if let serverName, !expanded {
+                            Text(serverName).font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                        }
+                    }
+                    Spacer(minLength: 0)
+                    if isActive {
+                        Image(systemName: "checkmark.circle.fill")
+                            .font(.caption)
+                            .foregroundStyle(AppPalette.cyan)
+                            .accessibilityHidden(true)
+                    }
+                }
+                .padding(.horizontal, 12)
+                .frame(minHeight: 38)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .modifier(InteractiveHover())
+            .accessibilityLabel(profile.displayName)
+            .accessibilityValue([isActive ? "Active subscription" : nil, expanded ? "Expanded" : "Collapsed", expanded ? nil : serverName]
+                .compactMap { $0 }.joined(separator: ", "))
+            .help(profile.displayName)
+            subscriptionMenu(profile)
+        }
+        .padding(.trailing, 4)
+        .background(isActive ? AppPalette.cyan.opacity(0.08) : .clear)
+    }
+
+    private func subscriptionMenu(_ profile: SavedSubscription, inHeader: Bool = false) -> some View {
+        let title = "Manage \(profile.displayName)"
+        return Menu {
+            Button("Remove", role: .destructive) {
+                subscriptionToRemove = profile
+                confirmingRemoval = true
+            }
+        } label: {
+            Label(title, systemImage: "ellipsis")
+                .labelStyle(.iconOnly)
+                .font(.system(size: 13, weight: .semibold))
+                .frame(width: 28, height: 28)
+                .contentShape(Rectangle())
+        }
+        .menuStyle(.borderlessButton)
+        .menuIndicator(.hidden)
+        .controlSize(.small)
+        .fixedSize()
+        .modifier(InteractiveHover())
+        .background(.white.opacity(inHeader ? 0.07 : 0), in: RoundedRectangle(cornerRadius: 8))
+        .help(title)
+        .accessibilityLabel(title)
+        .disabled(subscriptionActionsDisabled)
+    }
+
+    private func openSetup(adding: Bool = false) {
+        controller.openSetup(adding: adding)
+        openWindow(id: "connection")
+    }
+
+    private func nodeButton(_ node: VPNNode, subscriptionID: UUID?, selected: Bool) -> some View {
+        let disabled = subscriptionActionsDisabled
+        let grouped = subscriptionID != nil
+        let result = controller.probeResults[node.id]?.displayText
+        let pending = result == nil && controller.allNodeTestProgress?.nodeIDs.contains(node.id) == true
+        return Button { controller.selectNode(node.id, in: subscriptionID) } label: {
+            HStack(spacing: 10) {
+                if grouped || selected {
+                    Image(systemName: "checkmark.circle.fill")
+                        .foregroundStyle(AppPalette.cyan)
+                        .opacity(selected ? 1 : 0)
+                        .accessibilityHidden(true)
+                }
+                Text(node.name)
+                    .font(.callout.weight(selected ? .semibold : .regular))
+                    .lineLimit(1)
+                Spacer(minLength: 0)
+                Text(pending ? "…" : result ?? "—")
+                    .font(.caption.monospacedDigit())
+                    .foregroundStyle(.secondary)
+                    .fixedSize()
+            }
+            .padding(.horizontal, 12)
+            .frame(maxWidth: .infinity, minHeight: 37, alignment: .leading)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .modifier(InteractiveHover())
+        .background(selected ? AppPalette.cyan.opacity(0.10) : .white.opacity(grouped ? 0 : 0.04),
+                    in: RoundedRectangle(cornerRadius: grouped ? 0 : 8))
         .disabled(disabled)
         .opacity(disabled ? 0.6 : 1)
-        .animation(reduceMotion ? nil : .easeOut(duration: 0.12), value: hovering)
-        .onHover { inside in
-            if inside { hoveringNodeID = node.id }
-            else if hoveringNodeID == node.id { hoveringNodeID = nil }
-        }
         .help("Connect to " + node.name)
         .accessibilityLabel("Connect to " + node.name)
-        .accessibilityValue(selected ? "Current server" : "")
+        .accessibilityValue([selected ? "Current server" : nil, pending ? "Measuring latency" : result]
+            .compactMap { $0 }.joined(separator: ", "))
     }
 }
 
@@ -476,13 +659,9 @@ private struct MainView: View {
 
             VStack(spacing: 12) {
                 HStack(spacing: 12) {
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text("matveevVpn")
-                            .font(.system(size: 18, weight: .bold, design: .rounded))
-                        Text("v\(VPNController.releaseVersion)")
-                            .font(.caption)
-                            .foregroundStyle(.tertiary)
-                    }
+                    Text("matveevVpn")
+                        .font(.system(size: 20, weight: .bold, design: .rounded))
+                        .accessibilityAddTraits(.isHeader)
                     Spacer()
                     Toggle(controller.state.rules.mode == .selective ? "Selective" : "All traffic", isOn: Binding(
                         get: { controller.state.rules.mode == .selective },
@@ -490,10 +669,12 @@ private struct MainView: View {
                     ))
                     .toggleStyle(.switch)
                     .controlSize(.small)
+                    .tint(AppPalette.blue)
                     .disabled(!controller.isInstalled || controller.isBusy || controller.needsUpgrade || controller.state.selectedNodeID == nil)
                     .help("On uses selective routing rules. Off sends all traffic through the VPN.")
                     .modifier(InteractiveHover())
                 }
+                .frame(minHeight: 32)
 
                 if controller.needsUpgrade || controller.isUpdatingComponent {
                     HStack {
@@ -517,11 +698,6 @@ private struct MainView: View {
 
                 NodeListView(controller: controller)
 
-                TrafficSummaryView(
-                    monitor: speedMonitor,
-                    controller: controller
-                )
-
                 if (controller.isConnecting || controller.hasDirectDNSWarning) && !controller.isBusy {
                     BackgroundConnectionStatusView(controller: controller)
                 }
@@ -540,7 +716,27 @@ private struct MainView: View {
                     .background(.orange.opacity(0.14), in: RoundedRectangle(cornerRadius: 12))
                 }
 
-                HStack(spacing: 12) {
+                if !controller.failureReport.isEmpty {
+                    HStack {
+                        Label(controller.failureReport, systemImage: "exclamationmark.triangle")
+                            .font(.caption)
+                            .foregroundStyle(.orange)
+                            .lineLimit(2)
+                        Spacer()
+                        Button { controller.exportLog() } label: { Image(systemName: "square.and.arrow.up") }
+                            .help("Export unfiltered application log")
+                            .accessibilityLabel("Export unfiltered application log")
+                    }
+                }
+
+                TrafficSummaryView(monitor: speedMonitor, controller: controller)
+
+                HStack(spacing: 16) {
+                    ActionIconButton(systemName: "arrow.triangle.branch", title: "Routing rules") {
+                        openWindow(id: "routing")
+                    }
+                    .disabled(!controller.isInstalled || controller.state.selectedNodeID == nil || controller.isBusy || controller.needsUpgrade)
+
                     ActionIconButton(systemName: "power", title: primaryActionTitle, active: controller.hasVPNConnection, loading: controller.isBusy) {
                         if !controller.isInstalled || controller.state.selectedNodeID == nil {
                             controller.openSetup()
@@ -552,38 +748,14 @@ private struct MainView: View {
                     .disabled(controller.isBusy || (controller.needsUpgrade && !controller.state.desiredOn))
                     .accessibilityValue(controller.connectionStatusText)
 
-                    ActionIconButton(systemName: "arrow.clockwise", title: "Restart VPN") { controller.run("restart") }
-                    .disabled(!controller.isInstalled || controller.state.selectedNodeID == nil || controller.isBusy || controller.needsUpgrade)
-
-                    ActionIconButton(systemName: "arrow.triangle.branch", title: "Routing rules") {
-                        openWindow(id: "routing")
-                    }
-                    .disabled(!controller.isInstalled || controller.state.selectedNodeID == nil || controller.isBusy || controller.needsUpgrade)
-
                     ActionIconButton(systemName: "gearshape", title: "Settings and diagnostics") { openWindow(id: "settings") }
                     .disabled(controller.isBusy)
                 }
-                .padding(6)
-                .background(.white.opacity(0.035), in: RoundedRectangle(cornerRadius: 18))
                 .frame(maxWidth: .infinity, alignment: .center)
-
-                if !controller.failureReport.isEmpty {
-                    HStack {
-                        Label(controller.failureReport, systemImage: "exclamationmark.triangle")
-                            .font(.caption)
-                            .foregroundStyle(.orange)
-                            .lineLimit(2)
-                        Spacer()
-                        Button { controller.exportLog() } label: { Image(systemName: "square.and.arrow.up") }
-                            .help("Export unfiltered application log")
-                    }
-                }
             }
-            .padding(.horizontal, 18)
-            .padding(.top, 16)
-            .padding(.bottom, 18)
+            .padding(16)
         }
-        .frame(width: 320)
+        .frame(width: 360)
         .fixedSize(horizontal: false, vertical: true)
         .preferredColorScheme(.dark)
         .buttonStyle(HoverButtonStyle())

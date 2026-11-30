@@ -1,5 +1,13 @@
 # Changelog
 
+## 1.4.3-beta.9
+
+- Manage subscriptions from the main window. A single subscription shows its servers directly. Multiple subscriptions expand in place, with the active subscription and selected server first.
+- Add subscriptions without choosing a server, or select a server from any subscription to connect. The subscription menu offers Remove with confirmation.
+- Check latency across all saved subscriptions with the stopwatch. Schedule HTTPS subscription refreshes in Settings.
+- Show traffic speeds on one line, center the power button and show the installed version in Settings → Updates.
+- Encode Happ Hysteria 2 credentials consistently across supported macOS versions.
+
 ## 1.4.3-beta.8
 
 - Import direct Hysteria 2 links and HTTPS subscriptions with Hysteria 2 or mixed VLESS/Hysteria 2 servers, including Happ JSON.

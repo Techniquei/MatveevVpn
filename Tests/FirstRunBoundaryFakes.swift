@@ -140,6 +140,7 @@ struct SystemService {
         Command.tunnelDNSAvailable = false
         SubscriptionFetcher.requests = 0
         SubscriptionFetcher.failure = false
+        SubscriptionFetcher.onFetch = nil
     }
 }
 
@@ -148,8 +149,10 @@ enum SubscriptionFetcher {
     static var response = Data()
     static var requests = 0
     static var failure = false
+    static var onFetch: ((URL, ClientIdentity, String?) async throws -> Data)?
     static func fetch(_ url: URL, as client: ClientIdentity = .matveevVpn, deviceID: String? = nil) async throws -> Data {
         requests += 1
+        if let onFetch { return try await onFetch(url, client, deviceID) }
         try await Task.sleep(nanoseconds: 20_000_000)
         if failure { throw VPNError.message("Could not download the subscription. Check the URL and your connection.") }
         return response

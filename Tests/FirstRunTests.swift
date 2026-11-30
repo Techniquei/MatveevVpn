@@ -8,11 +8,15 @@ import Foundation
         let second = "vless://22222222-2222-2222-2222-222222222222@second.example.invalid:443?security=tls#Second"
         let subscription = first + "\n" + second + "\n"
         let nodes = try Subscription.nodes(subscription)
+        let defaultsName = "matveev-subscription-tests-" + UUID().uuidString
+        let defaults = UserDefaults(suiteName: defaultsName)!
+        defer { defaults.removePersistentDomain(forName: defaultsName) }
+        defaults.set(0, forKey: "subscriptionRefreshHours")
         func makeStore(_ name: String) -> StateStore {
             StateStore(directory: root.appendingPathComponent(name), legacyDirectory: root.appendingPathComponent("none"), runtimeHashFile: root.appendingPathComponent("no-runtime"))
         }
         func model(_ store: StateStore) -> VPNController {
-            let result = VPNController(store: store)
+            let result = VPNController(store: store, defaults: defaults)
             result.notificationsEnabled = false
             result.happCompatibilityEnabled = false
             result.autoFailoverEnabled = false
@@ -173,10 +177,9 @@ import Foundation
 
         SystemService.reset()
         SystemService.installedValue = true
-        SystemService.runningValue = true
         let profilesStore = makeStore("subscriptions")
         var legacyProfile = old
-        legacyProfile.desiredOn = true
+        legacyProfile.desiredOn = false
         legacyProfile.subscriptionHappCompatibility = false
         try profilesStore.save(legacyProfile)
         let profiles = model(profilesStore)
@@ -200,6 +203,14 @@ import Foundation
             fatalError("Adding a subscription must retain the previous one")
         }
         precondition(previousProfile.url == old.subscriptionURL && previousProfile.selectedNodeID == nodes[1].id)
+        let deploymentsBeforeInactiveEdit = SystemService.deployments
+        profiles.openSetup(editing: previousProfile.id)
+        precondition(profiles.editingInactiveSubscription && profiles.candidateID == nodes[1].id)
+        profiles.candidateName = "Home"
+        profiles.applySubscription()
+        try await wait(profiles)
+        precondition(profiles.activeSubscription?.displayName == "Travel")
+        precondition(profiles.state.otherSubscriptions?.first?.name == "Home" && SystemService.deployments == deploymentsBeforeInactiveEdit)
         let requestsBeforeSwitch = SubscriptionFetcher.requests
         profiles.switchSubscription(to: previousProfile.id)
         try await wait(profiles)
@@ -207,6 +218,22 @@ import Foundation
         precondition(switched.selectedNodeID == nodes[1].id && switched.otherSubscriptions?.first?.name == "Travel")
         precondition(switched.subscriptionHappCompatibility == false && switched.otherSubscriptions?.first?.happCompatibility == true)
         precondition(SubscriptionFetcher.requests == requestsBeforeSwitch, "Switching must use the saved servers")
+
+        let travel = switched.otherSubscriptions!.first!
+        profiles.run("off")
+        try await wait(profiles)
+        precondition(!profiles.state.desiredOn && !SystemService.runningValue)
+        let deploymentsBeforeServerSelection = SystemService.deployments
+        profiles.selectNode(nodes[1].id, in: travel.id)
+        precondition(!profiles.isBusy, "A server from another profile cannot be selected in this profile")
+        profiles.selectNode(nodes[0].id, in: travel.id)
+        try await wait(profiles)
+        precondition(profiles.savedSubscriptions.first?.id == travel.id && profiles.selectedNode?.id == nodes[0].id)
+        precondition(profiles.state.desiredOn && SystemService.runningValue)
+        precondition(SystemService.deployments == deploymentsBeforeServerSelection + 1,
+                     "Selecting an inactive profile's server must activate it and connect in one transaction")
+        profiles.switchSubscription(to: previousProfile.id)
+        try await wait(profiles)
 
         profiles.removeSubscription(nil)
         try await wait(profiles)
@@ -228,6 +255,8 @@ import Foundation
         let afterRemovingLast = try profilesStore.load()
         precondition(afterRemovingLast.subscription.isEmpty && afterRemovingLast.selectedNodeID == nil)
         precondition(!afterRemovingLast.desiredOn && !SystemService.runningValue && SystemService.actions.last == "off")
+        precondition(profiles.showConnection && profiles.candidateURL.isEmpty,
+                     "Removing the last subscription must reopen the empty first-run form")
 
         SystemService.reset()
         SystemService.installedValue = true
@@ -429,6 +458,10 @@ import Foundation
         var batchState = old
         batchState.desiredOn = false
         batchState.subscription = (0..<7).map { first.replacingOccurrences(of: "first.example.invalid", with: "node-\($0).example.invalid") }.joined(separator: "\n")
+        batchState.otherSubscriptions = [
+            SavedSubscription(id: UUID(), name: nil, url: second, content: batchState.subscription + "\n" + second,
+                              selectedNodeID: nodes[1].id, lastRefresh: nil, happCompatibility: false)
+        ]
         try batchStore.save(batchState)
         let batch = model(batchStore)
         let batchStarted = Date()
@@ -437,6 +470,19 @@ import Foundation
         }
         precondition(!batch.testingNodes && batch.probeResults.count == 4,
                      "A latency batch must stop queueing nodes after its shared deadline")
+        batch.testAllNodes()
+        precondition(batch.allNodeTestProgress?.total == 8, "A single batch must cover all profiles and deduplicate nodes")
+        precondition(batch.allNodeTestProgress?.completed == 0 && batch.probeResults.isEmpty,
+                     "A new measurement must replace cached latency with pending status immediately")
+        batch.testAllNodes()
+        precondition(batch.allNodeTestProgress?.total == 8)
+        for _ in 0..<300 {
+            if !batch.testingNodes { break }
+            try await Task.sleep(nanoseconds: 10_000_000)
+        }
+        precondition(batch.allNodeTestProgress == nil && batch.probeResults.count == 8,
+                     "Every server must get a result even after the foreground time budget is exhausted")
+        precondition(batch.probeResults[nodes[1].id]?.latencyMilliseconds == 20 && !batch.state.desiredOn)
         Command.pingDelay = 0
         SystemService.reset()
         SystemService.installedValue = true
@@ -512,6 +558,131 @@ import Foundation
         precondition(unreadable.needsUpgrade && !unreadable.isUpdatingComponent && SystemService.installs == 0,
                      "Unreadable settings must not trigger replacement with an empty component configuration")
 
+        try await verifyAutomaticSubscriptionRefresh(root: root, first: first, second: second)
         print("first run: setup, serialization, cancellation retry, node preservation and automatic component upgrades passed")
+    }
+
+    @MainActor
+    private static func verifyAutomaticSubscriptionRefresh(root: URL, first: String, second: String) async throws {
+        let defaultsName = "matveev-refresh-tests-" + UUID().uuidString
+        let defaults = UserDefaults(suiteName: defaultsName)!
+        defer { defaults.removePersistentDomain(forName: defaultsName) }
+        let store = StateStore(directory: root.appendingPathComponent("scheduled-refresh"), legacyDirectory: root.appendingPathComponent("none"), runtimeHashFile: root.appendingPathComponent("no-runtime"))
+        let firstID = try Subscription.nodes(first)[0].id
+        let secondID = try Subscription.nodes(second)[0].id
+        let inactive = SavedSubscription(id: UUID(), name: nil, url: "https://inactive.example.invalid/feed",
+                                         content: first, selectedNodeID: firstID, lastRefresh: nil, happCompatibility: true)
+        let direct = SavedSubscription(id: UUID(), name: nil, url: second, content: second,
+                                       selectedNodeID: secondID, lastRefresh: nil, happCompatibility: false)
+        let start = Date(timeIntervalSince1970: 1_700_000_000)
+        var now = start
+        var state = SavedState()
+        state.subscription = first
+        state.subscriptionURL = "https://active.example.invalid/feed"
+        state.selectedNodeID = firstID
+        state.lastRefresh = start
+        state.otherSubscriptions = [inactive, direct]
+        state.desiredOn = true
+        try store.save(state)
+        SystemService.reset()
+        SystemService.installedValue = true
+        SystemService.runningValue = true
+        let controller = VPNController(store: store, defaults: defaults, subscriptionClock: { now })
+        let activeID = controller.activeSubscription!.id
+        precondition(controller.subscriptionRefreshInterval == .everySixHours)
+
+        var activeResponse = first
+        var requests: [String] = []
+        var holdInactive = false
+        var holdActive = false
+        var pending: CheckedContinuation<Data, Error>?
+        SubscriptionFetcher.onFetch = { url, client, deviceID in
+            requests.append(url.absoluteString)
+            if url.absoluteString == inactive.url {
+                precondition(client == .happ && deviceID != nil)
+                if holdInactive { return try await withCheckedThrowingContinuation { pending = $0 } }
+                return Data((second + "\n" + first).utf8)
+            }
+            precondition(url.absoluteString == state.subscriptionURL)
+            if holdActive { return try await withCheckedThrowingContinuation { pending = $0 } }
+            return Data(activeResponse.utf8)
+        }
+        defer { SubscriptionFetcher.onFetch = nil }
+
+        func waitUntil(_ condition: () -> Bool) async throws {
+            for _ in 0..<300 {
+                if condition() { return }
+                try await Task.sleep(nanoseconds: 5_000_000)
+            }
+            preconditionFailure("Subscription update did not reach the expected state")
+        }
+
+        controller.refreshSubscriptionsIfNeeded()
+        try await waitUntil { controller.state.otherSubscriptions?.first?.lastRefresh == start }
+        precondition(requests == [inactive.url] && SystemService.deployments == 0)
+        let savedInactive = try store.load().otherSubscriptions?.first
+        precondition(savedInactive?.selectedNodeID == firstID && savedInactive?.content.contains(second) == true)
+
+        now = start.addingTimeInterval(6 * 3_600)
+        activeResponse = second
+        controller.refreshSubscriptionsIfNeeded()
+        try await waitUntil { controller.state.otherSubscriptions?.first?.lastRefresh == now }
+        precondition(controller.subscriptionRefreshIssues[activeID] == .serverMissing && controller.state.subscription == first)
+        precondition(controller.state.lastRefresh == start && controller.state.desiredOn && SystemService.deployments == 0)
+
+        controller.openSetup(editing: activeID, reload: true)
+        try await waitUntil { !controller.isBusy }
+        precondition(controller.showConnection && controller.candidateID == nil)
+        controller.candidateID = secondID
+        controller.applySubscription()
+        try await waitUntil { !controller.isBusy }
+        precondition(!controller.showConnection && controller.state.selectedNodeID == secondID && controller.state.desiredOn)
+        precondition(controller.subscriptionRefreshIssues[activeID] == nil && SystemService.deployments == 1)
+
+        now = now.addingTimeInterval(6 * 3_600)
+        activeResponse = "Invalid subscription"
+        holdInactive = true
+        controller.refreshSubscriptionsIfNeeded()
+        try await waitUntil { pending != nil }
+        precondition(controller.subscriptionRefreshIssues[activeID] == .failed)
+        controller.removeSubscription(inactive.id)
+        try await waitUntil { !controller.isBusy }
+        pending?.resume(returning: Data(first.utf8))
+        pending = nil
+        try await Task.sleep(nanoseconds: 25_000_000)
+        let afterLateResponse = try store.load()
+        precondition(afterLateResponse.otherSubscriptions?.map(\.id) == [direct.id],
+                     "A provider response must not restore an inactive profile removed while it was loading")
+
+        activeResponse = first + "\n" + second.replacingOccurrences(of: "#Second", with: "#Renamed")
+        holdActive = true
+        now = now.addingTimeInterval(15 * 60)
+        controller.refreshSubscriptionsIfNeeded()
+        try await waitUntil { pending != nil }
+        controller.setSubscriptionRefreshInterval(.off)
+        pending?.resume(returning: Data(activeResponse.utf8))
+        pending = nil
+        try await Task.sleep(nanoseconds: 25_000_000)
+        let requestCount = requests.count
+        now = now.addingTimeInterval(24 * 3_600)
+        controller.refreshSubscriptionsIfNeeded()
+        precondition(controller.state.subscription == second + "\n" && requests.count == requestCount)
+        precondition(defaults.integer(forKey: "subscriptionRefreshHours") == 0)
+
+        holdActive = false
+        controller.setSubscriptionRefreshInterval(.hourly)
+        try await waitUntil { controller.state.lastRefresh == now }
+        precondition(controller.state.subscription.contains(first) && controller.state.selectedNodeID == secondID)
+        precondition(SystemService.deployments == 1, "Reordering or renaming servers must not reload the selected connection")
+
+        now = now.addingTimeInterval(3_600)
+        activeResponse = activeResponse.replacingOccurrences(of: "22222222-2222-2222-2222-222222222222",
+                                                            with: "33333333-3333-3333-3333-333333333333")
+        let rotatedID = try Subscription.nodes(activeResponse)[1].id
+        controller.refreshSubscriptionsIfNeeded()
+        try await waitUntil { controller.state.lastRefresh == now && !controller.isBusy }
+        precondition(controller.state.selectedNodeID == rotatedID && controller.state.desiredOn && SystemService.runningValue)
+        precondition(SystemService.deployments == 2, "Updated credentials for the matched server must be deployed")
+        print("subscriptions: scheduled refresh, missing server recovery, failures, stale responses, and cancellation passed")
     }
 }

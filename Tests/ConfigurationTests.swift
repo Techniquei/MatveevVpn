@@ -51,6 +51,7 @@ import Foundation
         let happHy2Link = try Subscription.decode(Data(happHy2.utf8), allowHappJSON: true)
         let happHy2Parts = URLComponents(string: happHy2Link.trimmingCharacters(in: .newlines))
         precondition(happHy2Parts?.scheme == "hysteria2" && happHy2Parts?.user == "user:pass")
+        precondition(happHy2Parts?.percentEncodedUser == "user%3Apass" && happHy2Parts?.password == nil)
         precondition(happHy2Parts?.queryItems?.first(where: { $0.name == "pinSHA256" })?.value == pin)
         let happJSON = """
         [{"remarks":"Happ Test","outbounds":[{"tag":"proxy","protocol":"vless","settings":{"vnext":[{"address":"happ.example.com","port":443,"users":[{"id":"33333333-3333-3333-3333-333333333333","encryption":"none","flow":"xtls-rprx-vision"}]}]},"streamSettings":{"network":"tcp","security":"reality","realitySettings":{"serverName":"cover.example.com","fingerprint":"chrome","publicKey":"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA","shortId":"0123456789abcdef","spiderX":"/"}}},{"tag":"direct","protocol":"freedom"}]}]

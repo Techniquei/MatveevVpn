@@ -14,6 +14,7 @@ import AppKit
             "vless://11111111-1111-1111-1111-111111111111@server\($0).example.invalid:443?security=tls#Server%20\($0)"
         }.joined(separator: "\n")
         state.selectedNodeID = try Subscription.nodes(state.subscription)[5].id
+        state.subscriptionName = "Primary subscription with a name longer than the main window"
         try store.save(state)
         SystemService.installedValue = true
         let controller = VPNController(store: store)
@@ -25,6 +26,8 @@ import AppKit
         defer { window.close() }
         RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.1))
         host.layoutSubtreeIfNeeded()
+        precondition(abs(host.frame.width - 284) < 1,
+                     "A long subscription name must fit inside the compact main window")
 
         func findScrollView(_ view: NSView) -> NSScrollView? {
             if let scroll = view as? NSScrollView { return scroll }
@@ -43,6 +46,20 @@ import AppKit
                      "Server rows must fill the list width")
         precondition(abs(scroll.frame.width - host.frame.width) < 1,
                      "The server list must not add another inset inside the main content margin")
+        controller.state.otherSubscriptions = [
+            SavedSubscription(id: UUID(), name: "Travel", url: "https://travel.example.invalid/feed",
+                              content: state.subscription, selectedNodeID: state.selectedNodeID,
+                              lastRefresh: nil, happCompatibility: false)
+        ]
+        RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.1))
+        host.layoutSubtreeIfNeeded()
+        guard let subscriptions = findScrollView(host), let groups = subscriptions.documentView else {
+            preconditionFailure("Additional subscriptions must show the subscription list")
+        }
+        precondition(groups.frame.height <= subscriptions.contentView.frame.height,
+                     "Subscription rows must start collapsed when the second subscription is added")
+        precondition(abs(host.frame.width - 284) < 1,
+                     "Subscription names and management menus must fit the compact layout")
         controller.openSetup()
         let connectionHost = NSHostingView(rootView: ConnectionView(controller: controller))
         connectionHost.frame = NSRect(x: 0, y: 0, width: 1800, height: 600)
@@ -70,6 +87,7 @@ import AppKit
             guard let options = findScrollView(editor) else { preconditionFailure("Editor options must remain scrollable") }
             precondition(options.frame.width <= width, "Restored window sizes must not stretch editor controls")
         }
+        controller.showConnection = false
         controller.autoFailoverEnabled = false
         controller.state.desiredOn = true
         let progressHost = NSHostingView(rootView: BackgroundConnectionStatusView(controller: controller).frame(width: 284))

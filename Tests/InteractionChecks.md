@@ -5,8 +5,29 @@ The preview uses the actual views/controller with `FirstRunBoundaryFakes.swift`;
 it never executes system commands, installs a component or contacts servers.
 Its subscription state is synthetic and its bundle ID differs from the VPN app.
 Use the Preview toolbar menu to open the other windows.
+Pass `--subscriptions` to load a fake Home and Travel subscription with the VPN
+off. The preview can also import Prague and Paris from any fake HTTPS URL.
+
+```sh
+open -na ".build/interaction-preview/Interaction Preview.app" --args --subscriptions
+```
+
 Hover the login and notification controls without activating them: those macOS
 permission APIs remain native. Do not invoke destructive actions or file exports.
+
+## Subscription list and latency
+
+1. Open and close Travel. Home must stay active and the power button must
+   still say Connect.
+2. With Travel closed, click the stopwatch. Both groups must expand, show
+   pending indicators and finish with a latency on each of the five rows.
+3. Click Zürich. Travel and Zürich must move to the top, and the power button
+   must say Disconnect.
+4. Open Home’s ellipsis. The only action must be Remove. Open the confirmation
+   and cancel.
+5. Open Add Subscription. The form must show the name, link and Compatibility.
+   Submit `https://preview.example.invalid/feed`. The new subscription with
+   Prague selected must be visible at the top.
 
 ## Compatibility on first launch
 
@@ -50,5 +71,5 @@ Do not run destructive actions or service/network checks in the installed app.
   service later becomes ready, remove the connection error and spinner. Preserve
   unrelated settings errors.
 - The menu bar status and power-button accessibility value must use the same
-  connection-state text. Long DNS waiting labels must wrap within the 320-point
+  connection-state text. Long DNS waiting labels must wrap within the 360-point
   main window.
