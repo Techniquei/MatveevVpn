@@ -4,8 +4,8 @@ set -euo pipefail
 
 ROOT_DIR="$(cd "$(dirname "$0")/.." && pwd)"
 export SDKROOT="$(/usr/bin/xcrun --sdk "${MATVEEV_MACOS_SDK:-macosx}" --show-sdk-path)"
-VERSION="1.4.3-beta.10"
-BUILD_NUMBER="1433"
+VERSION="1.4.3-beta.11"
+BUILD_NUMBER="1434"
 SPARKLE_PUBLIC_KEY="${SPARKLE_PUBLIC_KEY:-$(/usr/bin/tr -d '\n' < "$ROOT_DIR/Resources/sparkle-public-key.txt")}"
 SING_BOX_VERSION="1.15.0-alpha.14"
 SING_BOX_ARCHIVE_SHA256="04924569d0a45d1efa86cebc76602d6f339093cac72fef47e57f7e5ecf1d2c99"
@@ -31,6 +31,11 @@ cleanup() {
 trap cleanup EXIT
 
 mkdir -p "$DIST_DIR" "$APP/Contents/MacOS" "$APP/Contents/Resources/.payload/tools" "$APP/Contents/Resources/.payload/rules"
+
+PRESETS="$ROOT_DIR/Resources/payload/presets"
+(cd "$PRESETS" && /usr/bin/shasum -a 256 -c SHA256SUMS >/dev/null)
+/usr/bin/install -d "$APP/Contents/Resources/.payload/presets"
+/usr/bin/install -m 644 "$PRESETS"/*.srs "$PRESETS/SHA256SUMS" "$APP/Contents/Resources/.payload/presets/"
 
 echo "Compiling matveevVpn $VERSION..."
 /bin/bash "$ROOT_DIR/Scripts/fetch-sparkle.sh"
@@ -128,6 +133,8 @@ else
     "$WORK_DIR/sing-box-$SING_BOX_VERSION-darwin-arm64/sing-box" \
     "$APP/Contents/Resources/.payload/sing-box"
 fi
+
+/usr/bin/python3 "$ROOT_DIR/Tests/preset-startup-test.py" "$APP/Contents/Resources/.payload"
 
 /usr/bin/xattr -cr "$APP"
 for name in sing-box xray; do

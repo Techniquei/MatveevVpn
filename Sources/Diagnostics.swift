@@ -32,11 +32,14 @@ enum NodeProbe {
             return NodeProbeResult(outcome: .noDirectInterface, latencyMilliseconds: nil, method: nil)
         }
 
-        let pingTimeout = max(1, min(Int(timeout.rounded(.up)), 3))
+        // VLESS still needs a TCP handshake when the endpoint drops ICMP.
+        let remaining = max(0, deadline.timeIntervalSinceNow)
+        let pingBudget = node.vpnProtocol == .vless ? remaining * 2 / 3 : remaining
+        let pingTimeout = max(1, min(Int(pingBudget.rounded(.up)), 3))
         let ping = await Command.run("/sbin/ping", [
             "-n", "-q", "-b", interface, "-c", "3", "-i", "0.2",
             "-W", "700", "-t", String(pingTimeout), node.host
-        ], timeout: deadline.timeIntervalSinceNow)
+        ], timeout: pingBudget)
         if Task.isCancelled { return NodeProbeResult(outcome: .cancelled, latencyMilliseconds: nil, method: nil) }
         if node.vpnProtocol == .vless && Date() >= deadline {
             return NodeProbeResult(outcome: .timedOut, latencyMilliseconds: nil, method: nil)

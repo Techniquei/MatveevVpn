@@ -1,4 +1,5 @@
 import Foundation
+import Combine
 
 @main struct FirstRunTests {
     @MainActor static func main() async throws {
@@ -252,6 +253,12 @@ import Foundation
         let connected = try selectionStore.load()
         precondition(connected.selectedNodeID == nodes[0].id && connected.desiredOn && SystemService.runningValue, "Clicking a server must connect even when the VPN was off")
         precondition(SystemService.installs == 0 && SystemService.actions == ["on"])
+        var listUpdates = 0
+        let observation = selection.$availableNodes.dropFirst().sink { _ in listUpdates += 1 }
+        selection.refresh()
+        selection.refresh()
+        precondition(listUpdates == 0, "Status polling must reuse the parsed server list")
+        observation.cancel()
         let deploymentsBeforeClick = SystemService.deployments
         selection.selectNode(nodes[0].id)
         precondition(!selection.isBusy && SystemService.deployments == deploymentsBeforeClick, "Clicking an already connected server must not restart it")
@@ -389,6 +396,28 @@ import Foundation
         SystemService.reset()
         SystemService.installedValue = true
         SystemService.runningValue = true
+        let offlineStore = makeStore("no-physical-interface")
+        var offlineState = recoveryState
+        offlineState.subscription = subscription + second.replacingOccurrences(of: "second.example", with: "third.example")
+        try offlineStore.save(offlineState)
+        let offline = model(offlineStore)
+        try await Task.sleep(nanoseconds: 50_000_000)
+        let beforeOffline = AppLogger.shared.contents().count
+        offline.autoFailoverEnabled = true
+        SystemService.runningValue = false
+        SystemService.runtimeStatusValue = "waiting to retry"
+        offline.refresh()
+        try await Task.sleep(nanoseconds: 10_000_000)
+        try await wait(offline)
+        let offlineLog = AppLogger.shared.contents().dropFirst(beforeOffline)
+        precondition(offlineLog.split(separator: "\n").filter { $0.hasPrefix("failover candidate ") }.count == 1,
+                     "A missing physical interface applies to every alternate server")
+        precondition(offline.failureReport.contains("physical IPv4 interface") && SystemService.deployments == 0)
+        offline.autoFailoverEnabled = false
+
+        SystemService.reset()
+        SystemService.installedValue = true
+        SystemService.runningValue = true
         let failoverStore = makeStore("controller-owned-retry")
         var failoverState = recoveryState
         failoverState.subscription = subscription
@@ -399,12 +428,43 @@ import Foundation
         Command.directInterfaceAvailable = true
         SystemService.runningValue = false
         SystemService.runtimeStatusValue = "waiting to retry"
+        let switchKey = "automaticFailoverSwitchTimestamps"
+        let now = Date().timeIntervalSince1970
+        defaults.set([now - 200, now - 100, now], forKey: switchKey)
+        let probesBeforeLimit = failover.probeResults
         failover.refresh()
-        try await Task.sleep(nanoseconds: 10_000_000)
-        try await wait(failover)
-        precondition(failover.state.selectedNodeID == nodes[1].id && SystemService.deployments == 1)
-        precondition(SystemService.actions == ["on"], "Failover may deploy another node but must not restart the current node")
+        try await Task.sleep(nanoseconds: 20_000_000)
+        precondition(failover.failureReport.contains("limit of three node switches"))
+        precondition(!failover.isBusy && failover.probeResults == probesBeforeLimit && SystemService.deployments == 0)
+        let limitReport = failover.failureReport
+        failover.refresh()
+        precondition(failover.failureReport == limitReport)
+
+        // Reopening the app must use the persisted rolling window and discard expired switches.
         failover.autoFailoverEnabled = false
+        defaults.set([now - 601, now - 100, now], forKey: switchKey)
+        SystemService.runningValue = true
+        SystemService.runtimeStatusValue = nil
+        let eligibleFailover = model(failoverStore)
+        try await Task.sleep(nanoseconds: 50_000_000)
+        eligibleFailover.autoFailoverEnabled = true
+        SystemService.runningValue = false
+        SystemService.runtimeStatusValue = "waiting to retry"
+        eligibleFailover.refresh()
+        try await Task.sleep(nanoseconds: 10_000_000)
+        try await wait(eligibleFailover)
+        precondition(eligibleFailover.state.selectedNodeID == nodes[1].id && SystemService.deployments == 1)
+        precondition(SystemService.actions == ["on"], "Failover may deploy another node but must not restart the current node")
+        eligibleFailover.autoFailoverEnabled = false
+        defaults.removeObject(forKey: switchKey)
+
+        Command.tcpAvailable = true
+        Command.pingDelay = 1
+        let fallback = await NodeProbe.measure(nodes[0], timeout: 0.3)
+        precondition(fallback.method == .tcp && fallback.isReachable,
+                     "A silent ICMP endpoint must leave time for a TCP probe within the same deadline")
+        Command.tcpAvailable = false
+        Command.pingDelay = 0
         Command.directInterfaceAvailable = false
 
         SystemService.reset()

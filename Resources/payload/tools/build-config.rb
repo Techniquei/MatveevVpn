@@ -288,6 +288,9 @@ remote_rule_sets.concat(ip_rule_set_services.map do |service|
     "update_interval" => "1d"
   }
 end)
+remote_rule_sets.each do |rule|
+  rule["initial_path"] = "/Library/Application Support/matveevVpn/bin/presets/#{rule.fetch("tag")}.srs"
+end
 rule_sets = remote_rule_sets.dup
 if ad_blocking_enabled
   rule_sets << {

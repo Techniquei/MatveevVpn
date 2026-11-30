@@ -1,7 +1,8 @@
-# matveevVpn 1.4.3-beta.10
+# matveevVpn 1.4.3-beta.11
 
-- After an update, the app restores a missing VPN component using the saved subscription and server. macOS may ask for administrator approval. The previous connection preference is preserved.
-- The power button and menu bar control connect or disconnect directly. Open Add Subscription from the main window or Settings when you want to add a provider.
-- If a provider removes the selected server, choose its replacement in the main server list.
+- Start selective routing with bundled domain and IP rules when GitHub is unavailable. Updated rules are cached and take priority on later starts.
+- Skip redundant server probes during recovery, reserve time for TCP probes, and reuse the server list during status checks.
+- Manage subscriptions in the main window. The refresh interval is in Settings → General.
+- Redact connection links from exported runtime diagnostics.
 
-Build **1433**, system component **33**.
+Build **1434**, system component **34**.

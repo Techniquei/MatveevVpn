@@ -56,6 +56,7 @@ with tempfile.TemporaryDirectory(prefix='mvlegacy-', dir='/private/tmp') as temp
         shutil.copyfile(source, payload / name)
         (payload / name).chmod(0o755)
         run('/usr/bin/codesign', '--force', '--sign', '-', payload / name)
+    shutil.copytree(PAYLOAD_SOURCE / 'presets', payload / 'presets')
     for name in ('controller.sh', 'service-lifecycle.sh'):
         shutil.copy2(PAYLOAD_SOURCE / name, payload / name)
     # DNS-manager has its own command-injection tests. The real controller is
@@ -132,9 +133,11 @@ exec /bin/launchctl "${{args[@]}}"
 
     def check():
         ready()
-        assert sorted(p.name for p in (base / 'bin').iterdir()) == ['controller.sh', 'dns-manager.sh', 'sing-box', 'xray']
+        assert sorted(p.name for p in (base / 'bin').iterdir()) == ['controller.sh', 'dns-manager.sh', 'presets', 'sing-box', 'xray']
+        for preset in (payload / 'presets').glob('*.srs'):
+            assert digest(base / 'bin/presets' / preset.name) == digest(preset)
         assert (base / 'run/desired-state').read_text().strip() == 'off'
-        assert (base / 'control/version').read_text().strip() == '33'
+        assert (base / 'control/version').read_text().strip() == '34'
         assert (base / 'control/config-sha256').read_text().strip() == digest(config)
         for path in (installed_plist, base / 'bin', *(base / 'bin').iterdir()):
             assert 'com.apple.quarantine' not in attrs(path), path
@@ -172,6 +175,13 @@ exec /bin/launchctl "${{args[@]}}"
 
         original = (payload / 'sing-box').read_bytes()
         before_pid = re.search(r'pid = (\d+)', run('/bin/launchctl', 'print', target).stdout).group(1)
+        preset = payload / 'presets/preset-cursor.srs'
+        original_rule = preset.read_bytes()
+        preset.write_bytes(b'corrupt')
+        install(ok=False)
+        assert before_pid == re.search(r'pid = (\d+)', run('/bin/launchctl', 'print', target).stdout).group(1)
+        assert (base / 'bin/presets' / preset.name).read_bytes() == original_rule
+        preset.write_bytes(original_rule)
         run('/usr/bin/lipo', '/usr/bin/true', '-thin', 'x86_64', '-output', payload / 'sing-box')
         (payload / 'sing-box').chmod(0o755)
         run('/usr/bin/codesign', '--force', '--sign', '-', payload / 'sing-box')

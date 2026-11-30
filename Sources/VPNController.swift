@@ -24,7 +24,7 @@ final class VPNController: ObservableObject {
         var total: Int { nodeIDs.count }
     }
 
-    static let releaseVersion = "1.4.3-beta.10"
+    static let releaseVersion = "1.4.3-beta.11"
     @Published var isBusy = false
     @Published private(set) var isRecovering = false
     @Published private(set) var isStoppingRecovery = false
@@ -36,7 +36,8 @@ final class VPNController: ObservableObject {
     @Published var message = "Checking status…"
     @Published var rulesMessage = ""
     @Published private(set) var automaticRoutingLastUpdate: Date?
-    @Published var availableNodes: [VPNNode] = []
+    @Published private(set) var availableNodes: [VPNNode] = []
+    private var parsedSubscription = ""
     @Published var state = SavedState()
     @Published var isAddingSubscription = false
     @Published var diagnostics = ""
@@ -179,7 +180,10 @@ final class VPNController: ObservableObject {
         }
         previouslyRunning = isRunning
         needsUpgrade = isInstalled && service.currentVersion != SystemService.version
-        availableNodes = (try? Subscription.nodes(state.subscription)) ?? []
+        if parsedSubscription != state.subscription {
+            parsedSubscription = state.subscription
+            availableNodes = (try? Subscription.nodes(parsedSubscription)) ?? []
+        }
         if message == "Checking status…" {
             message = isInitialSetup ? "Add a subscription to get started." : ""
         }
@@ -787,7 +791,7 @@ final class VPNController: ObservableObject {
         }
     }
     private func probeNode(_ id: String) async {
-        guard let node = (try? Subscription.nodes(state.subscription))?.first(where: { $0.id == id }) else {
+        guard let node = availableNodes.first(where: { $0.id == id }) else {
             return
         }
         let result = await NodeProbe.measure(node)
@@ -840,6 +844,10 @@ final class VPNController: ObservableObject {
               Date() >= recoverySuppressedUntil, Date() >= nextRecoveryAttempt,
               isInstalled, !needsUpgrade, service.runtimeStatus == "waiting to retry",
               state.selectedNodeID != nil else { return }
+        if let retryAt = nextNodeSwitchDate {
+            scheduleRetryAfterRecoveryFailure(nodeSwitchLimitError, retryAt: retryAt)
+            return
+        }
         healthCheck?.cancel()
         healthCheck = nil
         recoveryTask = Task {
@@ -936,16 +944,22 @@ final class VPNController: ObservableObject {
             try SystemService.checkDeadline(deadline)
             if service.runtimeStatus != "waiting to retry" { return }
 
+            if nextNodeSwitchDate != nil { throw nodeSwitchLimitError }
             let probe = await NodeProbe.measure(candidate, timeout: min(3, deadline.timeIntervalSinceNow))
             try Task.checkCancellation()
             try SystemService.checkDeadline(deadline)
             probeResults[candidate.id] = probe
             AppLogger.shared.write("failover candidate \(candidate.id.prefix(8)) probe: \(probe.displayText)")
+            if probe.outcome == .noDirectInterface {
+                if service.runtimeStatus != "waiting to retry" { return }
+                throw VPNError.message("No physical IPv4 interface is available to check alternate servers.")
+            }
             guard probe.isReachable || probe.outcome == .unverified else { continue }
             guard service.runtimeStatus == "waiting to retry" else { return }
-            guard consumeNodeSwitchBudget() else {
-                throw VPNError.message("Automatic failover stopped: the limit of three node switches in 10 minutes was reached.")
-            }
+            var timestamps = recentNodeSwitches
+            guard timestamps.count < Self.maximumNodeSwitchesPerWindow else { throw nodeSwitchLimitError }
+            timestamps.append(Date().timeIntervalSince1970)
+            defaults.set(timestamps, forKey: Self.nodeSwitchHistoryKey)
 
             var next = state
             next.selectedNodeID = candidate.id
@@ -969,23 +983,28 @@ final class VPNController: ObservableObject {
         throw VPNError.message("Automatic failover failed after \(checked) alternate-node attempts. The controller will keep retrying the current node.")
     }
 
-    private func consumeNodeSwitchBudget() -> Bool {
-        let key = "automaticFailoverSwitchTimestamps"
+    private static let nodeSwitchHistoryKey = "automaticFailoverSwitchTimestamps"
+
+    private var recentNodeSwitches: [TimeInterval] {
         let now = Date().timeIntervalSince1970
-        var timestamps = (UserDefaults.standard.array(forKey: key) as? [Double] ?? [])
-            .filter { now - $0 < Self.failoverWindow }
-        guard timestamps.count < Self.maximumNodeSwitchesPerWindow else {
-            UserDefaults.standard.set(timestamps, forKey: key)
-            return false
-        }
-        timestamps.append(now)
-        UserDefaults.standard.set(timestamps, forKey: key)
-        return true
+        let timestamps = defaults.array(forKey: Self.nodeSwitchHistoryKey) as? [TimeInterval] ?? []
+        return timestamps.filter { $0 > now - Self.failoverWindow && $0 <= now }
     }
 
-    private func scheduleRetryAfterRecoveryFailure(_ error: Error) {
-        nextRecoveryAttempt = Date().addingTimeInterval(Self.recoveryRetryInterval)
-        let seconds = Int(Self.recoveryRetryInterval)
+    private var nextNodeSwitchDate: Date? {
+        let recent = recentNodeSwitches.sorted()
+        guard recent.count >= Self.maximumNodeSwitchesPerWindow else { return nil }
+        let release = recent[recent.count - Self.maximumNodeSwitchesPerWindow] + Self.failoverWindow
+        return Date(timeIntervalSince1970: release)
+    }
+
+    private var nodeSwitchLimitError: VPNError {
+        .message("Automatic failover paused: the limit of three node switches in 10 minutes was reached.")
+    }
+
+    private func scheduleRetryAfterRecoveryFailure(_ error: Error, retryAt: Date? = nil) {
+        nextRecoveryAttempt = retryAt ?? nextNodeSwitchDate ?? Date().addingTimeInterval(Self.recoveryRetryInterval)
+        let seconds = max(1, Int(ceil(nextRecoveryAttempt.timeIntervalSinceNow)))
         let recoveryError = VPNError.message("VPN is still unavailable. Automatic recovery will retry in \(seconds) seconds. \(error.localizedDescription)")
         message = recoveryError.localizedDescription
         failureReport = recoveryError.localizedDescription
@@ -993,7 +1012,7 @@ final class VPNController: ObservableObject {
         Task { AppLogger.shared.write(report + "\n" + (await connectionContext())) }
         if notificationsEnabled && !recoveryFailureNotified {
             recoveryFailureNotified = true
-            notify("VPN connection unavailable", "Automatic recovery will keep retrying every \(seconds) seconds.")
+            notify("VPN connection unavailable", "Automatic recovery will retry in \(seconds) seconds.")
         }
     }
 
@@ -1043,15 +1062,14 @@ final class VPNController: ObservableObject {
         panel.nameFieldStringValue = AppLogger.exportFileName()
         guard panel.runModal() == .OK, let destination = panel.url else { return }
         do {
-            var contents = AppLogger.shared.contents()
+            var diagnostics = ""
             if let connectionDiagnostics = service.connectionDiagnostics {
-                contents += "\nConnection diagnostics\n================================================\nCurrent controller status: \(service.runtimeStatus)\n\n\(connectionDiagnostics)\n"
+                diagnostics += "\nConnection diagnostics\n================================================\nCurrent controller status: \(service.runtimeStatus)\n\n\(connectionDiagnostics)\n"
             }
             if let runtime = service.recentRuntimeErrorDetails() {
-                if !contents.hasSuffix("\n") { contents += "\n" }
-                contents += "\nPrivileged VPN runtime diagnostics\n================================================\n\(runtime)\n"
+                diagnostics += "\nPrivileged VPN runtime diagnostics\n================================================\n\(runtime)\n"
             }
-            let data = Data(contents.utf8)
+            let data = Data(AppLogger.shared.contents(appending: diagnostics).utf8)
             try data.write(to: destination, options: .atomic)
             message = "Diagnostic log exported."
             AppLogger.shared.write("diagnostic log exported as \(destination.lastPathComponent)")

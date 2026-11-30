@@ -192,11 +192,8 @@ struct SettingsView: View {
     @ObservedObject private var updater = AppUpdater.shared
     @ObservedObject var controller: VPNController
     @Environment(\.dismiss) private var dismiss
-    @State private var presentsAddSubscription = false
     @State private var confirmReset = false
     @State private var confirmRemoval = false
-    @State private var confirmSubscriptionRemoval = false
-    @State private var subscriptionToRemove: UUID?
     var body: some View {
         VStack(alignment: .leading, spacing: 18) {
             AppWindowHeader(title: "Settings", subtitle: "Preferences and diagnostics", icon: "gearshape")
@@ -220,12 +217,21 @@ struct SettingsView: View {
                         .disabled(!controller.isInstalled || controller.needsUpgrade || controller.selectedNode == nil)
                         Text("Uses sing-box for compatible REALITY servers. XHTTP and other REALITY profiles still use Xray.")
                             .font(.caption).foregroundStyle(.secondary)
+                        Picker("Refresh subscriptions", selection: Binding(
+                            get: { controller.subscriptionRefreshInterval },
+                            set: { controller.setSubscriptionRefreshInterval($0) }
+                        )) {
+                            ForEach(SubscriptionRefreshInterval.allCases, id: \.self) { interval in
+                                Text(interval.title).tag(interval)
+                            }
+                        }
+                        .modifier(InteractiveHover())
+                        Text("Updates HTTPS subscriptions while matveevVpn is running.")
+                            .font(.caption).foregroundStyle(.secondary)
                     }
                     .toggleStyle(.checkbox)
                     .padding(16).frame(maxWidth: .infinity, alignment: .leading)
                     .background(.white.opacity(0.04), in: RoundedRectangle(cornerRadius: 14))
-
-                    subscriptionsSection
 
                     VStack(alignment: .leading, spacing: 12) {
                         HStack {
@@ -259,7 +265,7 @@ struct SettingsView: View {
                             Button("Check connection") { controller.checkConnection() }
                             Button("Repair service…") { controller.repair() }
                             Button("Export logs…") { controller.exportLog() }
-                                .help("Exports the complete unfiltered application log (maximum 3 MB).")
+                                .help("Exports the application log and recent connection diagnostics.")
                         }
                         if !controller.diagnostics.isEmpty {
                             Text(controller.diagnostics)
@@ -317,18 +323,6 @@ struct SettingsView: View {
         .confirmationDialog("Reset all settings?", isPresented: $confirmReset) {
             Button("Reset All Settings", role: .destructive) { controller.resetSettings() }
         } message: { Text("This disconnects the VPN and removes all saved subscriptions and routing rules.") }
-        .alert("Remove subscription?", isPresented: $confirmSubscriptionRemoval) {
-            Button("Remove", role: .destructive) { controller.removeSubscription(subscriptionToRemove) }
-            Button("Cancel", role: .cancel) {}
-        } message: {
-            if subscriptionToRemove != nil {
-                Text("Its saved link and servers will be removed from this Mac.")
-            } else if let replacement = controller.state.otherSubscriptions?.last {
-                Text("The app will switch to \(replacement.displayName).")
-            } else {
-                Text("The VPN will disconnect and the saved link and servers will be removed from this Mac.")
-            }
-        }
         .confirmationDialog("Uninstall matveevVpn?", isPresented: $confirmRemoval) {
             Button("Uninstall and Move to Trash", role: .destructive) { controller.runUninstall() }
             Button("Cancel", role: .cancel) { }
@@ -336,84 +330,6 @@ struct SettingsView: View {
             Text("The system service will be removed. Your settings will be kept for reinstalling.")
         }
         .background(WindowCloseControl(isBusy: controller.isBusy))
-        .sheet(isPresented: $presentsAddSubscription, onDismiss: { controller.isAddingSubscription = false }) {
-            AddSubscriptionView(controller: controller)
-        }
-    }
-
-    private var subscriptionsSection: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            HStack {
-                Text("Subscriptions").font(.headline)
-                Spacer()
-                Button("Add Subscription…") {
-                    controller.beginAddingSubscription()
-                    presentsAddSubscription = true
-                }
-                .disabled(controller.isBusy || controller.isAddingSubscription || controller.needsUpgrade)
-            }
-            Picker("Refresh subscriptions", selection: Binding(
-                get: { controller.subscriptionRefreshInterval },
-                set: { controller.setSubscriptionRefreshInterval($0) }
-            )) {
-                ForEach(SubscriptionRefreshInterval.allCases, id: \.self) { interval in
-                    Text(interval.title).tag(interval)
-                }
-            }
-            .modifier(InteractiveHover())
-            Text("Updates HTTPS subscriptions while matveevVpn is running.")
-                .font(.caption).foregroundStyle(.secondary)
-            if controller.isInitialSetup {
-                Text("Add a subscription to see its servers.").font(.caption).foregroundStyle(.secondary)
-            } else {
-                HStack {
-                    VStack(alignment: .leading, spacing: 3) {
-                        Text(controller.state.activeSubscriptionName).lineLimit(1)
-                        Label("Active", systemImage: "checkmark.circle")
-                            .font(.caption).foregroundStyle(.secondary)
-                    }
-                    Spacer()
-                    removeSubscriptionButton(nil, name: controller.state.activeSubscriptionName)
-                }
-                if let active = controller.activeSubscription {
-                    SubscriptionRefreshStatus(controller: controller, profileID: active.id)
-                }
-                ForEach(controller.state.otherSubscriptions ?? []) { profile in
-                    Divider()
-                    HStack {
-                        Text(profile.displayName).lineLimit(1)
-                        Spacer()
-                        Button("Switch") { controller.switchSubscription(to: profile.id) }
-                            .accessibilityLabel("Switch to \(profile.displayName)")
-                            .disabled(controller.isAddingSubscription || controller.needsUpgrade)
-                        removeSubscriptionButton(profile.id, name: profile.displayName)
-                    }
-                    SubscriptionRefreshStatus(controller: controller, profileID: profile.id)
-                }
-            }
-            if controller.isBusy {
-                ProgressView().controlSize(.small)
-            } else if controller.needsUpgrade {
-                Text("Update the VPN component using Repair service in Diagnostics to manage subscriptions.")
-                    .font(.caption).foregroundStyle(.secondary)
-            } else if !controller.failureReport.isEmpty && !controller.isAddingSubscription {
-                Text(controller.failureReport).font(.caption).foregroundStyle(.secondary)
-            }
-        }
-        .padding(16).frame(maxWidth: .infinity, alignment: .leading)
-        .background(.white.opacity(0.04), in: RoundedRectangle(cornerRadius: 14))
-    }
-
-    private func removeSubscriptionButton(_ id: UUID?, name: String) -> some View {
-        Button(role: .destructive) {
-            subscriptionToRemove = id
-            confirmSubscriptionRemoval = true
-        } label: {
-            Image(systemName: "trash")
-        }
-        .disabled(controller.isAddingSubscription || controller.needsUpgrade)
-        .help("Remove subscription")
-        .accessibilityLabel("Remove \(name)")
     }
 }
 

@@ -18,6 +18,11 @@ import Foundation
         precondition(!sanitized.contains("hy-secret") && !sanitized.contains("alias-secret"))
         precondition(sanitized.contains("Runtime core: sing-box"))
 
+        let export = logger.contents(appending: "\nRuntime diagnostics: \(secret) HY2://runtime-password@example.invalid")
+        precondition(export.contains("Runtime diagnostics: [VLESS connection redacted] [Hysteria 2 connection redacted]"))
+        precondition(!export.contains("test-credential") && !export.contains("runtime-password"))
+        precondition(!logger.contents().contains("Runtime diagnostics:"))
+
         for index in 0..<80 {
             logger.write("entry-\(index) " + String(repeating: "x", count: 50_000))
             let size = try Data(contentsOf: file).count

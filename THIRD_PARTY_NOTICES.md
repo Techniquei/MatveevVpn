@@ -26,11 +26,13 @@ Sparkle-LICENSE in the application's resources.
 - https://github.com/sparkle-project/Sparkle
 - https://github.com/sparkle-project/Sparkle/releases/tag/2.9.6
 
-When service presets are enabled, matveevVpn downloads binary rule sets from
-MetaCubeX/meta-rules-dat. The repository is licensed under GPL-3.0 and
+matveevVpn bundles 16 binary routing rule sets from MetaCubeX/meta-rules-dat
+at revision `92c963c42623e576d128b7a6b18bfa882d380107`. The app downloads
+updates for enabled presets through the VPN. The repository is licensed under GPL-3.0 and
 incorporates data from the upstream projects listed in its notices.
 
 - https://github.com/MetaCubeX/meta-rules-dat
+- https://github.com/MetaCubeX/meta-rules-dat/tree/92c963c42623e576d128b7a6b18bfa882d380107/geo
 
 Advertising blocking uses HaGeZi Multi PRO mini from the HaGeZi DNS Blocklists
 repository. The pinned initial list and its GPL-3.0 license are bundled as

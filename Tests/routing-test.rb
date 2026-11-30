@@ -65,6 +65,17 @@ Dir.mktmpdir('matveev-routing') do |dir|
     raise "invalid domain accepted: #{domain}" if system(RbConfig.ruby, builder, sub, config, '1', rules, out: File::NULL, err: File::NULL)
   end
 
+  File.write(rules, '{}')
+  raise 'default preset generation failed' unless system(RbConfig.ruby, builder, sub, config, '1', rules)
+  sets = JSON.parse(File.read(config)).fetch('route').fetch('rule_set')
+  seeds = File.expand_path('../Resources/payload/presets', __dir__)
+  expected = sets.map { |rule| "#{rule.fetch('tag')}.srs" }
+  raise 'bundled presets do not cover the default catalog' unless Dir.children(seeds).grep(/\.srs$/).sort == expected.sort
+  sets.each do |rule|
+    path = "/Library/Application Support/matveevVpn/bin/presets/#{rule.fetch('tag')}.srs"
+    raise "missing startup path for #{rule.fetch('tag')}" unless rule['initial_path'] == path
+  end
+
   preset_services = %w[youtube telegram discord]
   File.write(File.join(dir, 'ad-block-domains.txt'), "videoroll.net\nadnxs.com\n")
   File.write(rules, JSON.generate({domains: [], mode: 'selective', automaticRoutingEnabled: true, automaticServices: preset_services, adBlockingEnabled: true}))

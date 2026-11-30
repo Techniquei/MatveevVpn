@@ -34,10 +34,11 @@ final class AppLogger: @unchecked Sendable {
         }
     }
 
-    func contents() -> String {
+    func contents(appending diagnostics: String = "") -> String {
         lock.lock()
         defer { lock.unlock() }
-        return Self.redactingConnectionURIs(in: (try? String(contentsOf: file, encoding: .utf8)) ?? "")
+        let events = (try? String(contentsOf: file, encoding: .utf8)) ?? ""
+        return Self.redactingConnectionURIs(in: events + diagnostics)
     }
 
     static func exportFileName(at date: Date = Date(), timeZone: TimeZone = .current) -> String {

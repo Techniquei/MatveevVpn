@@ -119,6 +119,9 @@ trap cleanup EXIT
 for name in sing-box xray controller.sh dns-manager.sh; do
   /usr/bin/install -m 755 "$PAYLOAD/$name" "$BACKUP/new-bin/$name"
 done
+/usr/bin/install -d -m 755 "$BACKUP/new-bin/presets"
+/usr/bin/install -m 644 "$PAYLOAD"/presets/*.srs "$BACKUP/new-bin/presets/"
+(cd "$BACKUP/new-bin/presets" && /usr/bin/shasum -a 256 -c "$PAYLOAD/presets/SHA256SUMS" >/dev/null)
 /usr/bin/install -m 644 "$PAYLOAD/com.matveev.vpn.plist" "$BACKUP/new.plist"
 /usr/bin/xattr -dr com.apple.quarantine "$BACKUP/new-bin" "$BACKUP/new.plist"
 /usr/bin/plutil -lint "$BACKUP/new.plist" >/dev/null
@@ -153,6 +156,8 @@ fi
 for name in sing-box xray controller.sh dns-manager.sh; do
   /usr/bin/install -o root -g wheel -m 755 "$BACKUP/new-bin/$name" "$BASE/bin/$name"
 done
+/usr/bin/install -d -o root -g wheel -m 755 "$BASE/bin/presets"
+/usr/bin/install -o root -g wheel -m 644 "$BACKUP"/new-bin/presets/*.srs "$BASE/bin/presets/"
 /usr/bin/install -o root -g wheel -m 600 "$CONFIG" "$BASE/config.json"
 if [[ -f "$CONFIG.xray.json" ]]; then
   /usr/bin/install -o root -g wheel -m 600 "$CONFIG.xray.json" "$BASE/xray.json"
@@ -166,7 +171,7 @@ clear_installed_quarantine
 /usr/bin/printf 'off\n' > "$BASE/run/desired-state"
 /bin/chmod 600 "$BASE/run/desired-state"
 /bin/rm -f "$BASE/control/command" "$BASE/control/pending-config.json" "$BASE/control/pending-xray.json" "$BASE/control/runtime-status"
-/usr/bin/printf '33\n' > "$BASE/control/version"
+/usr/bin/printf '34\n' > "$BASE/control/version"
 /bin/chmod 644 "$BASE/control/version"
 /usr/bin/shasum -a 256 "$BASE/config.json" | /usr/bin/awk '{print $1}' > "$BASE/control/config-sha256"
 /bin/chmod 644 "$BASE/control/config-sha256"

@@ -39,7 +39,8 @@ struct SystemService {
     // Component 29 allows slow DNS replies while probing both paths concurrently.
     // Component 31 restores system DNS before retrying when both paths fail.
     // Component 33 bundles the core that verifies Hysteria 2 certificate fingerprints.
-    static let version = "33"
+    // Component 34 installs initial rule sets for a cold start without GitHub.
+    static let version = "34"
     static let operationTimeout: TimeInterval = 15
     static func checkDeadline(_ deadline: Date) throws {
         guard Date() < deadline else { throw VPNError.message("The operation exceeded its 15-second limit.") }

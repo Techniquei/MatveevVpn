@@ -2,7 +2,7 @@
 
 The app has one shared main-actor presentation model and one main window.
 Settings and routing use separate native windows. The Add Subscription sheet opens
-from an explicit Add action in the main window or Settings. Each presentation
+from the main window. Settings → General contains the refresh interval. Each presentation
 starts with a fresh draft. Submission prevents dismissal until the operation finishes.
 The main window displays servers directly in a scrollable list. Its current server
 stays pinned above the scrolling alternatives; both derive from the saved node ID.
@@ -76,6 +76,11 @@ Subscription URLs are never passed in process arguments or error text.
 
 ## Routing and diagnostics
 
+Component 34 installs the bundled SRS files under `bin/presets` after verifying
+their SHA-256 checksums. Each selected remote rule set has an `initial_path` there.
+sing-box restores a matching cached update first. With an empty cache it loads
+the bundled file and fetches updates in the background through the VPN.
+
 The controller records the last successful remote preset download or HTTP 304
 in `control/routing-updated-at`, using sing-box 1.14 INFO success events. Remote
 preset configurations enable INFO logging; logs retain their existing size limit.
@@ -142,10 +147,12 @@ and retries after 30 seconds, including while the UI is absent.
 
 The UI owns alternate-node selection, eligible only in `waiting to retry`. It
 tries up to three alternate nodes ordered by known latency within one fifteen-second
-cycle. A persistent circuit breaker permits at most three actual node switches in
-ten minutes. A failed cycle surfaces an error and waits 30 seconds before trying
-again. `starting`, `recovering` and the DNS/network waiting states suppress competing
-app recovery and keep manual controls available. The UI publishes service status
+cycle. If no physical IPv4 interface is available, the app ends the sweep.
+A persistent limit permits at most three node switches in ten minutes. Once the
+limit is reached, alternate-node checks wait until the oldest switch leaves that
+window. Other failed cycles normally retry after 30 seconds. `starting`,
+`recovering` and the DNS/network waiting states suppress competing app recovery
+and keep manual controls available. The UI publishes service status
 independently of foreground busy state, showing a spinner and the specific waiting
 reason while desired-on has not reached readiness, including after reboot or a
 failed manual Connect. Disconnect remains enabled. The menu bar and the power
@@ -199,10 +206,10 @@ Watchdog timestamps are recorded after controller work finishes, so a slow start
 reload is not mistaken for sleep and followed by another restart.
 
 The user-readable event log lives under `~/Library/Logs/matveevVpn`. Each append
-atomically retains at most 3,000,000 bytes, and Settings or an error action exports its bytes
-unchanged. It is deliberately unredacted and may contain node addresses, links
-and credentials; filesystem permissions are 0600. Failure entries include the
-physical network state, Wi-Fi power, default route, VLESS URI, endpoint,
+atomically retains at most 3,000,000 bytes with filesystem permissions of 0600.
+The app redacts VLESS and Hysteria 2 connection links on write and when exporting
+the combined event log and runtime diagnostics. Failure entries include the
+physical network state, Wi-Fi power, default route, endpoint,
 transport, security, flow, runtime core and recent raw engine errors. Privileged
 engine output is also written through bounded appenders; each internal runtime
 log has the same hard maximum. Each engine stream uses one persistent writer,

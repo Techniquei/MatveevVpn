@@ -65,9 +65,9 @@ Choose **Save and Apply** to activate changes. Existing custom domains survive
 updates; old application-name and executable-path rules are ignored.
 
 Service presets use binary rule sets from
-[MetaCubeX/meta-rules-dat](https://github.com/MetaCubeX/meta-rules-dat). Selected
-sets are downloaded through the VPN, cached locally and checked for updates once
-per day. Ad blocking uses the official
+[MetaCubeX/meta-rules-dat](https://github.com/MetaCubeX/meta-rules-dat). The app bundles all 16 sets so a first connection can apply the selected rules
+when GitHub is unavailable. sing-box refreshes selected sets in the background
+through the VPN and uses its latest cached copy on restart. The update interval is one day. Ad blocking uses the official
 [HaGeZi Multi PRO mini](https://github.com/hagezi/dns-blocklists) domain list. A
 pinned copy works immediately, then the app validates and refreshes it through
 the VPN every eight hours. DNS-level blocking removes many third-party banners,

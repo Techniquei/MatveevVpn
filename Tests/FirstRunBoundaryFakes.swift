@@ -9,6 +9,7 @@ enum Command {
     static var holdNextPing = false
     static var pendingPing: CheckedContinuation<CommandResult, Never>?
     static var heldPingCompleted = false
+    static var tcpAvailable = false
     static var pingDelay: TimeInterval = 0
     static var tunnelDNSAvailable = false
     static var holdNextContext = false
@@ -24,6 +25,12 @@ enum Command {
         }
         if directInterfaceAvailable && executable == "/usr/sbin/scutil" && arguments == ["--nwi"] {
             return CommandResult(status: 0, output: "en0 : flags : 0x5 (IPv4)")
+        }
+        if directInterfaceAvailable && executable == "/usr/bin/nc" {
+            if tcpAvailable { return CommandResult(status: 0, output: "") }
+            if let timeout, pingDelay > 0 {
+                try? await Task.sleep(nanoseconds: UInt64(max(0, min(pingDelay, timeout)) * 1_000_000_000))
+            }
         }
         if directInterfaceAvailable && executable == "/sbin/ping" {
             if pingDelay > 0 {
@@ -43,7 +50,7 @@ enum Command {
 }
 
 struct SystemService {
-    static let version = "33"
+    static let version = "34"
     static var operationTimeout: TimeInterval = 15
     static func checkDeadline(_ deadline: Date) throws {
         guard Date() < deadline else { throw VPNError.message("The operation exceeded its 15-second limit.") }
@@ -163,7 +170,7 @@ final class AppLogger {
     static let shared = AppLogger()
     private var entries: [String] = []
     func write(_ message: String) { entries.append(message) }
-    func contents() -> String { entries.joined(separator: "\n") }
+    func contents(appending diagnostics: String = "") -> String { entries.joined(separator: "\n") + diagnostics }
     static func exportFileName() -> String { "test.log" }
 }
 
