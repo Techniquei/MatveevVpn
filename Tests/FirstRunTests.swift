@@ -31,47 +31,16 @@ import Foundation
         }
 
         SystemService.reset()
-        let componentStore = makeStore("component-first")
-        let component = model(componentStore)
-        component.installInitialComponent()
-        component.installInitialComponent()
-        try await wait(component)
-        let provisioned = try componentStore.load()
-        precondition(component.isInstalled && !component.isRunning && component.showConnection)
-        precondition(provisioned.subscription.isEmpty && provisioned.selectedNodeID == nil && !provisioned.desiredOn)
-        precondition(SystemService.installs == 1 && SystemService.actions.isEmpty && SubscriptionFetcher.requests == 0,
-                     "First launch must install the stopped component before requesting a subscription")
-        SubscriptionFetcher.response = Data(subscription.utf8)
-        component.candidateURL = "https://subscription.example.invalid/test"
-        component.applySubscription()
-        try await wait(component)
-        let connectedAfterInstall = try componentStore.load()
-        precondition(connectedAfterInstall.selectedNodeID == nodes[0].id && connectedAfterInstall.desiredOn)
-        precondition(SystemService.installs == 1 && SystemService.deployments == 1 && SystemService.actions == ["on"],
-                     "Adding the subscription must connect without a second administrator installation")
-        component.installInitialComponent()
-        precondition(!component.isBusy && SystemService.installs == 1)
-
-        SystemService.reset()
-        SystemService.cancelInstall = true
-        let cancelledComponent = model(makeStore("component-retry"))
-        cancelledComponent.installInitialComponent()
-        try await wait(cancelledComponent)
-        precondition(!cancelledComponent.isInstalled && cancelledComponent.showConnection && !cancelledComponent.failureReport.isEmpty)
-        precondition(SubscriptionFetcher.requests == 0 && SystemService.actions.isEmpty)
-        SystemService.cancelInstall = false
-        cancelledComponent.installInitialComponent()
-        try await wait(cancelledComponent)
-        precondition(cancelledComponent.isInstalled && !cancelledComponent.isRunning && cancelledComponent.failureReport.isEmpty)
-
-        SystemService.reset()
         let freshStore = makeStore("fresh")
         let fresh = model(freshStore)
-        precondition(fresh.showConnection && fresh.isInitialSetup && !fresh.canApplySubscription)
+        fresh.toggleConnection()
+        precondition(!fresh.isAddingSubscription && !fresh.isBusy && SystemService.installs == 0)
+        fresh.beginAddingSubscription()
+        precondition(fresh.isAddingSubscription && fresh.isInitialSetup && !fresh.canApplySubscription)
         SubscriptionFetcher.response = Data(subscription.utf8)
         fresh.candidateURL = "  https://subscription.example.invalid/test  \n"
         precondition(fresh.canApplySubscription, "A pasted URL must enable setup without loading nodes first")
-        fresh.openSetup()
+        fresh.beginAddingSubscription()
         precondition(fresh.candidateURL == "  https://subscription.example.invalid/test  \n", "Focusing an open setup window must preserve its draft")
         fresh.applySubscription()
         fresh.applySubscription()
@@ -79,7 +48,7 @@ import Foundation
         let saved = try freshStore.load()
         precondition(saved.subscriptionURL == "https://subscription.example.invalid/test")
         precondition(saved.selectedNodeID == nodes.first?.id && saved.desiredOn)
-        precondition(!fresh.showConnection && fresh.failureReport.isEmpty)
+        precondition(!fresh.isAddingSubscription && fresh.failureReport.isEmpty)
         precondition(fresh.selectedNode?.id == nodes[0].id)
         precondition(fresh.unselectedNodes.map(\.id) == [nodes[1].id], "The pinned server must not be duplicated in the scrollable list")
         precondition(SubscriptionFetcher.requests == 1 && SystemService.installs == 1 && SystemService.actions == ["on"], "Double clicks must not duplicate the setup operation")
@@ -87,6 +56,7 @@ import Foundation
         SystemService.reset()
         let directStore = makeStore("direct")
         let direct = model(directStore)
+        direct.beginAddingSubscription()
         direct.candidateURL = first
         direct.applySubscription()
         try await wait(direct)
@@ -100,6 +70,7 @@ import Foundation
             let hy2 = model(hy2Store)
             let link = "hysteria2://test-password@vpn.example.invalid:27017?pinSHA256=\(String(repeating: "ab", count: 32))#Canada"
             SubscriptionFetcher.response = Data(Data(link.utf8).base64EncodedString().utf8)
+            hy2.beginAddingSubscription()
             hy2.candidateURL = useSubscription ? "https://subscription.example.invalid/miniapp/sub/example" : link
             hy2.applySubscription()
             try await wait(hy2)
@@ -112,6 +83,7 @@ import Foundation
         SystemService.reset()
         let retryStore = makeStore("retry")
         let retry = model(retryStore)
+        retry.beginAddingSubscription()
         retry.candidateURL = "http://subscription.example.invalid/test"
         retry.applySubscription()
         try await wait(retry)
@@ -122,26 +94,26 @@ import Foundation
         SubscriptionFetcher.failure = true
         retry.applySubscription()
         try await wait(retry)
-        precondition(SystemService.installs == 0 && retry.showConnection && retry.canApplySubscription)
+        precondition(SystemService.installs == 0 && retry.isAddingSubscription && retry.canApplySubscription)
         SubscriptionFetcher.failure = false
         SubscriptionFetcher.response = Data("not a subscription".utf8)
         retry.applySubscription()
         try await wait(retry)
-        precondition(SystemService.installs == 0 && retry.showConnection)
+        precondition(SystemService.installs == 0 && retry.isAddingSubscription)
         SubscriptionFetcher.response = Data(subscription.utf8)
         SystemService.cancelInstall = true
         retry.applySubscription()
         try await wait(retry)
         let cancelledSaved = try retryStore.load()
         precondition(cancelledSaved.subscription.isEmpty)
-        precondition(retry.showConnection && retry.canApplySubscription && SystemService.actions.isEmpty)
+        precondition(retry.isAddingSubscription && retry.canApplySubscription && SystemService.actions.isEmpty)
         let requestsBeforeRetry = SubscriptionFetcher.requests
         SystemService.cancelInstall = false
         retry.applySubscription()
         try await wait(retry)
         let retriedSaved = try retryStore.load()
         precondition(retriedSaved.selectedNodeID == nodes.first?.id)
-        precondition(!retry.showConnection && SubscriptionFetcher.requests == requestsBeforeRetry, "Retrying a cancelled install should reuse the validated subscription")
+        precondition(!retry.isAddingSubscription && SubscriptionFetcher.requests == requestsBeforeRetry, "Retrying a cancelled install should reuse the validated subscription")
 
         SystemService.reset()
         SystemService.installedValue = true
@@ -154,26 +126,46 @@ import Foundation
         let existing = model(existingStore)
         precondition(existing.selectedNode?.id == nodes[1].id)
         precondition(existing.unselectedNodes.map(\.id) == [nodes[0].id], "Remaining servers must keep subscription order")
-        existing.openSetup()
-        existing.candidateURL = "https://subscription.example.invalid/new"
-        existing.applySubscription()
+        existing.toggleConnection()
         try await wait(existing)
-        let existingSaved = try existingStore.load()
-        precondition(existingSaved.selectedNodeID == nodes[1].id, "Editing a URL must retain the existing matching server")
-        precondition(SystemService.installs == 0 && SystemService.deployments == 1)
-        existing.openSetup()
-        SubscriptionFetcher.response = Data(first.utf8)
-        existing.candidateURL = "https://subscription.example.invalid/changed"
-        existing.applySubscription()
+        precondition(existing.state.desiredOn && !existing.isAddingSubscription && SystemService.installs == 0)
+        existing.toggleConnection()
         try await wait(existing)
-        precondition(existing.candidateID == nil && !existing.failureReport.isEmpty && existing.showConnection)
-        let missingNodeSaved = try existingStore.load()
-        precondition(missingNodeSaved.selectedNodeID == nodes[1].id)
-        existing.candidateID = nodes[0].id
-        existing.applySubscription()
-        try await wait(existing)
-        let replacementSaved = try existingStore.load()
-        precondition(replacementSaved.selectedNodeID == nodes[0].id)
+        precondition(!existing.state.desiredOn && !existing.isAddingSubscription)
+
+        for desiredOn in [false, true] {
+            SystemService.reset()
+            let updateStore = makeStore("missing-component-\(desiredOn)")
+            var before = old
+            before.desiredOn = desiredOn
+            before.otherSubscriptions = [
+                SavedSubscription(id: UUID(), name: "Travel", url: first, content: first,
+                                  selectedNodeID: nodes[0].id, lastRefresh: nil, happCompatibility: false)
+            ]
+            try updateStore.save(before)
+            SystemService.cancelInstall = true
+            let updated = model(updateStore)
+            try await wait(updated)
+            precondition(!updated.isAddingSubscription && !updated.failureReport.isEmpty && !updated.isInstalled)
+            updated.refresh()
+            precondition(SystemService.installs == 1 && updated.canToggleConnection && !updated.powerWillDisconnect)
+            SystemService.cancelInstall = false
+            if desiredOn {
+                updated.toggleConnection()
+                try await wait(updated)
+                precondition(updated.isInstalled && SystemService.runningValue && !updated.isAddingSubscription)
+            } else {
+                let relaunched = model(updateStore)
+                try await wait(relaunched)
+                precondition(relaunched.isInstalled && !SystemService.runningValue && !relaunched.isAddingSubscription)
+                relaunched.toggleConnection()
+                try await wait(relaunched)
+                precondition(SystemService.runningValue && !relaunched.isAddingSubscription)
+            }
+            let after = try updateStore.load()
+            precondition(after.selectedNodeID == before.selectedNodeID && after.subscription == before.subscription)
+            precondition(after.otherSubscriptions == before.otherSubscriptions && SystemService.installs == 2 && SubscriptionFetcher.requests == 0)
+        }
 
         SystemService.reset()
         SystemService.installedValue = true
@@ -183,12 +175,12 @@ import Foundation
         legacyProfile.subscriptionHappCompatibility = false
         try profilesStore.save(legacyProfile)
         let profiles = model(profilesStore)
-        profiles.openSetup(adding: true)
+        profiles.beginAddingSubscription()
         precondition(profiles.candidateURL.isEmpty && profiles.candidateID == nil)
         profiles.candidateURL = old.subscriptionURL
         profiles.applySubscription()
         try await wait(profiles)
-        precondition(profiles.showConnection && profiles.state.otherSubscriptions == nil && SystemService.deployments == 0)
+        precondition(profiles.isAddingSubscription && profiles.state.otherSubscriptions == nil && SystemService.deployments == 0)
         SubscriptionFetcher.response = Data(first.utf8)
         profiles.candidateURL = "https://another-provider.example.invalid/feed"
         profiles.candidateName = " Travel "
@@ -203,14 +195,6 @@ import Foundation
             fatalError("Adding a subscription must retain the previous one")
         }
         precondition(previousProfile.url == old.subscriptionURL && previousProfile.selectedNodeID == nodes[1].id)
-        let deploymentsBeforeInactiveEdit = SystemService.deployments
-        profiles.openSetup(editing: previousProfile.id)
-        precondition(profiles.editingInactiveSubscription && profiles.candidateID == nodes[1].id)
-        profiles.candidateName = "Home"
-        profiles.applySubscription()
-        try await wait(profiles)
-        precondition(profiles.activeSubscription?.displayName == "Travel")
-        precondition(profiles.state.otherSubscriptions?.first?.name == "Home" && SystemService.deployments == deploymentsBeforeInactiveEdit)
         let requestsBeforeSwitch = SubscriptionFetcher.requests
         profiles.switchSubscription(to: previousProfile.id)
         try await wait(profiles)
@@ -240,7 +224,7 @@ import Foundation
         let afterRemovingActive = try profilesStore.load()
         precondition(afterRemovingActive.activeSubscriptionName == "Travel" && afterRemovingActive.otherSubscriptions?.isEmpty == true)
         precondition(afterRemovingActive.desiredOn && SystemService.runningValue)
-        profiles.openSetup(adding: true)
+        profiles.beginAddingSubscription()
         profiles.candidateURL = old.subscriptionURL
         profiles.applySubscription()
         try await wait(profiles)
@@ -255,8 +239,8 @@ import Foundation
         let afterRemovingLast = try profilesStore.load()
         precondition(afterRemovingLast.subscription.isEmpty && afterRemovingLast.selectedNodeID == nil)
         precondition(!afterRemovingLast.desiredOn && !SystemService.runningValue && SystemService.actions.last == "off")
-        precondition(profiles.showConnection && profiles.candidateURL.isEmpty,
-                     "Removing the last subscription must reopen the empty first-run form")
+        precondition(!profiles.isAddingSubscription && !profiles.canToggleConnection,
+                     "Removing the last subscription must return to the empty main list")
 
         SystemService.reset()
         SystemService.installedValue = true
@@ -630,13 +614,10 @@ import Foundation
         precondition(controller.subscriptionRefreshIssues[activeID] == .serverMissing && controller.state.subscription == first)
         precondition(controller.state.lastRefresh == start && controller.state.desiredOn && SystemService.deployments == 0)
 
-        controller.openSetup(editing: activeID, reload: true)
+        precondition(controller.listedNodes(for: controller.activeSubscription!).map(\.id) == [secondID])
+        controller.selectNode(secondID, in: activeID)
         try await waitUntil { !controller.isBusy }
-        precondition(controller.showConnection && controller.candidateID == nil)
-        controller.candidateID = secondID
-        controller.applySubscription()
-        try await waitUntil { !controller.isBusy }
-        precondition(!controller.showConnection && controller.state.selectedNodeID == secondID && controller.state.desiredOn)
+        precondition(!controller.isAddingSubscription && controller.state.selectedNodeID == secondID && controller.state.desiredOn)
         precondition(controller.subscriptionRefreshIssues[activeID] == nil && SystemService.deployments == 1)
 
         now = now.addingTimeInterval(6 * 3_600)

@@ -1,10 +1,9 @@
 # Architecture
 
 The app has one shared main-actor presentation model and one main window.
-Subscription, settings and routing editors use separate, movable native windows.
-Each editor has one window instance. Closing and reopening subscription setup
-resets its draft; focusing an already open editor preserves it. Native close
-controls are disabled while a serialized user operation is running.
+Settings and routing use separate native windows. The Add Subscription sheet opens
+from an explicit Add action in the main window or Settings. Each presentation
+starts with a fresh draft. Submission prevents dismissal until the operation finishes.
 The main window displays servers directly in a scrollable list. Its current server
 stays pinned above the scrolling alternatives; both derive from the saved node ID.
 Clicking a server commits its ID and desired-on state together through the coordinator.
@@ -60,16 +59,15 @@ the service stopped, commits the validated configuration, then requests the
 connection separately. A connection failure keeps the committed subscription so
 the user can retry without another administrator prompt.
 
-First-run setup installs the component automatically when its window first appears.
-The coordinator provisions an empty, stopped configuration before any subscription
-is requested. The builder's zero index is accepted only for an empty subscription;
-that configuration has no listener, TUN or DNS policy. Installation failure removes
-the partial component, so cancellation and retry cannot advance setup prematurely.
-The installer window displays indeterminate progress while macOS handles authorization.
-After installation, one serialized user operation loads and validates the subscription,
-selects its first node and applies it through the coordinator without reinstalling.
-Editing an existing subscription retains a matching node; a missing previous node
-requires an explicit replacement. Compatibility options remain available in a disclosure.
+An empty first launch shows the main window. Submitting a new subscription validates
+the link, selects its first server, then installs the component if needed and connects.
+With a saved server, launch restores a missing component or updates an incompatible
+one using the saved configuration and desired connection state. A cancelled install
+can be retried from the power control. macOS handles administrator authorization.
+
+When a refresh removes the selected server, the controller retains the last applied
+configuration and lists the provider's replacement servers in the main window.
+Selecting a replacement commits the refreshed subscription and connects.
 
 An actor rejects overlapping configuration transactions; the shared UI model
 disables overlapping user commands across windows and menu controls. Temporary

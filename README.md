@@ -48,18 +48,16 @@ URL-encoded `extra` value is passed to Xray as a JSON object. ALPN lists such as
 ## Install
 
 Download the latest DMG from [Releases](https://github.com/Techniquei/MatveevVpn/releases),
-drag `matveevVpn` to Applications and open it. First-run setup automatically
-installs the system component and displays progress while macOS requests your
-administrator password. It remains stopped, without a tunnel or DNS changes.
-Then paste an HTTPS subscription or a direct VLESS or Hysteria 2 link and select **Connect**.
-The app loads the subscription and selects its first server automatically, without
-a second installation prompt. You can change the server on the main screen.
+drag `matveevVpn` to Applications and open it. In the 1.4.3 beta, click **Add
+subscription**, paste an HTTPS subscription or a direct VLESS or Hysteria 2
+link, then choose **Add and Connect**. The app validates the link, installs the
+VPN component if needed and connects to the first server. Use the main list to
+choose another server.
 
-The system component requires administrator authorization on first installation,
-component updates and repair. After an app update, an outdated installed component
-is updated automatically at launch. If authorization is cancelled or installation
-fails, relaunch the app to retry. Normal connection and configuration changes do
-not require a password once the component is up to date.
+With a saved server, the app checks the system component at launch and restores
+a missing component or updates an outdated one. macOS requests administrator
+approval for installation and repair. The app preserves your subscriptions,
+selected server and previous connection preference.
 
 In **Routing → Custom rules → Domains**, enter one domain per line, such as
 `example.com` or `*.example.com`. Both match the base domain and its subdomains.

@@ -38,9 +38,6 @@ import SwiftUI
         Window("Main — fake service", id: "main") {
             MainView(controller: controller, speedMonitor: SpeedMonitor()).toolbar { PreviewNavigation() }
         }.windowResizability(.contentSize)
-        Window("Subscription — fake service", id: "connection") {
-            ConnectionView(controller: controller).toolbar { PreviewNavigation() }
-        }.windowResizability(.contentSize)
         Window("Settings — fake service", id: "settings") {
             SettingsView(controller: controller).toolbar { PreviewNavigation() }
         }.windowResizability(.contentSize)
@@ -54,7 +51,6 @@ private struct PreviewNavigation: View {
     @Environment(\.openWindow) private var openWindow
     var body: some View {
         Menu("Preview") {
-            Button("Subscription") { openWindow(id: "connection") }
             Button("Settings") { openWindow(id: "settings") }
             Button("Routing") { openWindow(id: "routing") }
             Button("Main") { openWindow(id: "main") }

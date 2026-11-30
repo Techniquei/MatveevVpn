@@ -31,7 +31,7 @@ permission APIs remain native. Do not invoke destructive actions or file exports
 
 ## Compatibility on first launch
 
-1. In the empty Subscription window, click the word Compatibility.
+1. On a fresh launch, verify the empty main list is visible. Click Add subscription, then Compatibility.
    The Happ switch and explanation must appear.
 2. Click the empty right-hand part of the same header. Content must collapse.
 3. Repeat with the arrow. Each click must toggle exactly once.
@@ -44,7 +44,7 @@ and toggle successfully with `AppDisclosureStyle`. The hover outline is visible.
 
 ## Hover coverage
 
-Check buttons, toggles, the server picker, subscription fields and the domain
+Check buttons, toggles, subscription fields and the domain
 editor in Subscription, Settings and Routing; also the mode switch, server
 rows and actions in Main. Enabled controls must highlight on entry and restore
 their appearance on exit. Disabled controls must not highlight or act. Keyboard

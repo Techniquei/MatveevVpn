@@ -60,8 +60,8 @@ import AppKit
                      "Subscription rows must start collapsed when the second subscription is added")
         precondition(abs(host.frame.width - 284) < 1,
                      "Subscription names and management menus must fit the compact layout")
-        controller.openSetup()
-        let connectionHost = NSHostingView(rootView: ConnectionView(controller: controller))
+        controller.beginAddingSubscription()
+        let connectionHost = NSHostingView(rootView: AddSubscriptionView(controller: controller))
         connectionHost.frame = NSRect(x: 0, y: 0, width: 1800, height: 600)
         let connectionWindow = NSWindow(contentRect: connectionHost.frame, styleMask: [.borderless], backing: .buffered, defer: false)
         connectionWindow.isReleasedWhenClosed = false
@@ -87,7 +87,7 @@ import AppKit
             guard let options = findScrollView(editor) else { preconditionFailure("Editor options must remain scrollable") }
             precondition(options.frame.width <= width, "Restored window sizes must not stretch editor controls")
         }
-        controller.showConnection = false
+        controller.isAddingSubscription = false
         controller.autoFailoverEnabled = false
         controller.state.desiredOn = true
         let progressHost = NSHostingView(rootView: BackgroundConnectionStatusView(controller: controller).frame(width: 284))

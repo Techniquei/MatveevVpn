@@ -322,13 +322,13 @@ private struct NodeListView: View {
     private enum ScrollAnchor { case top }
 
     @ObservedObject var controller: VPNController
-    @Environment(\.openWindow) private var openWindow
+    @State private var presentsAddSubscription = false
     @State private var expandedSubscriptionIDs: Set<UUID> = []
     @State private var subscriptionToRemove: SavedSubscription?
     @State private var confirmingRemoval = false
 
     private var subscriptionActionsDisabled: Bool {
-        controller.isBusy || controller.needsUpgrade || controller.showConnection
+        controller.isBusy || controller.needsUpgrade || controller.isAddingSubscription
     }
 
     var body: some View {
@@ -350,7 +350,7 @@ private struct NodeListView: View {
                         .font(.callout).foregroundStyle(.secondary)
                         .multilineTextAlignment(.center)
                     Button("Add subscription") {
-                        openSetup()
+                        addSubscription()
                     }
                     .buttonStyle(HoverButtonStyle(prominent: true))
                     .disabled(subscriptionActionsDisabled)
@@ -359,6 +359,9 @@ private struct NodeListView: View {
             }
         }
         .frame(height: 320)
+        .sheet(isPresented: $presentsAddSubscription, onDismiss: { controller.isAddingSubscription = false }) {
+            AddSubscriptionView(controller: controller)
+        }
         .onAppear {
             if controller.savedSubscriptions.count > 1, let id = controller.activeSubscription?.id {
                 expandedSubscriptionIDs.insert(id)
@@ -406,7 +409,7 @@ private struct NodeListView: View {
                 }
             }
             if let profile = profiles.first {
-                listAction("Add subscription", icon: "plus") { openSetup(adding: true) }
+                listAction("Add subscription", icon: "plus") { addSubscription() }
                     .disabled(subscriptionActionsDisabled)
                 if profiles.count == 1 {
                     subscriptionMenu(profile, inHeader: true)
@@ -491,7 +494,7 @@ private struct NodeListView: View {
 
     @ViewBuilder
     private func savedServerRows(_ profile: SavedSubscription, isActive: Bool) -> some View {
-        let nodes = isActive ? controller.availableNodes : ((try? Subscription.nodes(profile.content)) ?? [])
+        let nodes = controller.listedNodes(for: profile)
         let selected = nodes.first { $0.id == profile.selectedNodeID }
         let ordered = (selected.map { [$0] } ?? []) + nodes.filter { $0.id != profile.selectedNodeID }
         ForEach(ordered) { node in
@@ -571,9 +574,9 @@ private struct NodeListView: View {
         .disabled(subscriptionActionsDisabled)
     }
 
-    private func openSetup(adding: Bool = false) {
-        controller.openSetup(adding: adding)
-        openWindow(id: "connection")
+    private func addSubscription() {
+        controller.beginAddingSubscription()
+        presentsAddSubscription = true
     }
 
     private func nodeButton(_ node: VPNNode, subscriptionID: UUID?, selected: Bool) -> some View {
@@ -646,12 +649,6 @@ private struct MainView: View {
     @ObservedObject var controller: VPNController
     @ObservedObject var speedMonitor: SpeedMonitor
     @Environment(\.openWindow) private var openWindow
-
-    private var primaryActionTitle: String {
-        if controller.state.subscription.isEmpty { return "Add subscription" }
-        if !controller.isInstalled || controller.state.selectedNodeID == nil { return "Install and set up" }
-        return controller.state.desiredOn ? "Disconnect" : "Connect"
-    }
 
     var body: some View {
         ZStack {
@@ -737,15 +734,10 @@ private struct MainView: View {
                     }
                     .disabled(!controller.isInstalled || controller.state.selectedNodeID == nil || controller.isBusy || controller.needsUpgrade)
 
-                    ActionIconButton(systemName: "power", title: primaryActionTitle, active: controller.hasVPNConnection, loading: controller.isBusy) {
-                        if !controller.isInstalled || controller.state.selectedNodeID == nil {
-                            controller.openSetup()
-                            openWindow(id: "connection")
-                        } else {
-                            controller.run(controller.state.desiredOn ? "off" : "on")
-                        }
+                    ActionIconButton(systemName: "power", title: controller.powerWillDisconnect ? "Disconnect" : "Connect", active: controller.hasVPNConnection, loading: controller.isBusy) {
+                        controller.toggleConnection()
                     }
-                    .disabled(controller.isBusy || (controller.needsUpgrade && !controller.state.desiredOn))
+                    .disabled(!controller.canToggleConnection)
                     .accessibilityValue(controller.connectionStatusText)
 
                     ActionIconButton(systemName: "gearshape", title: "Settings and diagnostics") { openWindow(id: "settings") }
@@ -759,12 +751,6 @@ private struct MainView: View {
         .fixedSize(horizontal: false, vertical: true)
         .preferredColorScheme(.dark)
         .buttonStyle(HoverButtonStyle())
-        .onAppear {
-            if controller.showConnection { openWindow(id: "connection") }
-        }
-        .onChange(of: controller.showConnection) { presented in
-            if presented { openWindow(id: "connection") }
-        }
         .onChange(of: scenePhase) { phase in
             if phase == .active {
                 controller.refresh()
@@ -811,11 +797,6 @@ struct MatveevVPNApp: App {
         }
         .windowStyle(.hiddenTitleBar)
         .windowResizability(.contentSize)
-        Window("Subscription", id: "connection") {
-            ConnectionView(controller: controller)
-        }
-        .windowStyle(.titleBar)
-        .windowResizability(.contentSize)
         Window("Settings & Diagnostics", id: "settings") {
             SettingsView(controller: controller)
         }
@@ -839,8 +820,8 @@ private struct MenuContent: View {
     var body: some View {
             Text(controller.connectionStatusText)
             Text(controller.selectedNode?.name ?? "Not selected")
-            Button(controller.state.desiredOn ? "Turn Off" : "Turn On") { controller.run(controller.state.desiredOn ? "off" : "on") }
-                .disabled(controller.isBusy || !controller.isInstalled || controller.state.selectedNodeID == nil || (controller.needsUpgrade && !controller.state.desiredOn))
+            Button(controller.powerWillDisconnect ? "Turn Off" : "Turn On") { controller.toggleConnection() }
+                .disabled(!controller.canToggleConnection)
             if controller.isRecovering {
                 Button(controller.isStoppingRecovery ? "Stopping Automatic Recovery…" : "Stop Automatic Recovery") { controller.cancelAutomaticRecovery() }
                     .disabled(controller.isStoppingRecovery)

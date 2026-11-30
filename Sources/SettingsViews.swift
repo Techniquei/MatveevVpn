@@ -78,7 +78,7 @@ struct AppWindowHeader: View {
     }
 }
 
-struct ConnectionView: View {
+struct AddSubscriptionView: View {
     private enum Field: Hashable { case name, link }
 
     @ObservedObject var controller: VPNController
@@ -86,88 +86,36 @@ struct ConnectionView: View {
     @FocusState private var focusedField: Field?
     var body: some View {
         VStack(alignment: .leading, spacing: 18) {
-            AppWindowHeader(
-                title: needsComponentInstallation ? "Prepare your Mac" : (controller.addingSubscription ? "Add Subscription" : "Subscription"),
-                subtitle: controller.isInitialSetup ? (needsComponentInstallation ? "Step 1 of 2" : "Step 2 of 2") : "Connection settings",
-                icon: needsComponentInstallation ? "shippingbox" : "link"
-            )
-            if needsComponentInstallation {
-                VStack(alignment: .leading, spacing: 16) {
-                    Text("Install the VPN component").font(.headline)
-                    Text("Confirm your administrator password in the macOS prompt. Then add your subscription to connect.")
-                        .foregroundStyle(.secondary)
-                    Spacer()
-                    if controller.isBusy {
-                        ProgressView().progressViewStyle(.linear)
-                        Text(controller.message).font(.caption).foregroundStyle(.secondary)
-                    } else if !controller.failureReport.isEmpty {
-                        Text(controller.message).font(.callout).foregroundStyle(.secondary)
-                        Button("Export Logs…") { controller.exportLog() }
-                    }
-                    Spacer()
-                }
-                .padding(16)
-                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
-                .background(.white.opacity(0.04), in: RoundedRectangle(cornerRadius: 14))
-            } else {
-                subscriptionForm
-            }
+            AppWindowHeader(title: "Add Subscription", subtitle: "Connection settings", icon: "link")
+            subscriptionForm
             Divider()
-            if controller.isBusy && !needsComponentInstallation {
+            if controller.isBusy {
                 ProgressView().progressViewStyle(.linear)
                 Text(controller.message).font(.caption).foregroundStyle(.secondary)
             }
             HStack {
                 Spacer()
                 Button("Cancel") { dismiss() }
-                Button(primaryActionTitle) {
-                    if needsComponentInstallation { controller.installInitialComponent() }
-                    else { controller.applySubscription() }
-                }
+                    .keyboardShortcut(.cancelAction)
+                Button("Add and Connect") { controller.applySubscription() }
                 .buttonStyle(HoverButtonStyle(prominent: true))
                 .tint(AppPalette.blue)
                 .keyboardShortcut(.defaultAction)
-                .disabled(controller.isBusy || controller.needsUpgrade || (!needsComponentInstallation && !controller.canApplySubscription))
+                .disabled(controller.isBusy || !controller.canApplySubscription)
             }
             .controlSize(.large)
         }
         .padding(22)
-        .frame(width: 480, height: needsComponentInstallation ? 320 : (showsServerPicker ? 540 : 420))
+        .frame(width: 480, height: 420)
         .background(AppPalette.background)
         .preferredColorScheme(.dark)
         .buttonStyle(HoverButtonStyle())
         .disabled(controller.isBusy)
-        .background(WindowCloseControl(isBusy: controller.isBusy, onClose: {
-            controller.showConnection = false
-        }))
-        .onAppear {
-            controller.showConnection = true
-            if controller.isInstalled && controller.candidateURL.isEmpty { focusedField = .link }
-            if needsComponentInstallation { controller.installInitialComponent() }
-            else if showsServerPicker { controller.testCandidateNodes() }
-        }
-        .onChange(of: controller.isInstalled) { installed in
-            if installed && controller.isInitialSetup { focusedField = .link }
-        }
-        .onChange(of: controller.candidateID) {
-            if showsServerPicker && !controller.isBusy { controller.probeCandidateNode($0) }
-        }
-        .onChange(of: controller.showConnection) { presented in
+        .interactiveDismissDisabled(controller.isBusy)
+        .onAppear { focusedField = .link }
+        .onChange(of: controller.isAddingSubscription) { presented in
             if !presented { dismiss() }
         }
-        .onDisappear { controller.showConnection = false }
-    }
-
-    private var needsComponentInstallation: Bool { controller.isInitialSetup && !controller.isInstalled }
-    private var showsServerPicker: Bool { !controller.isInitialSetup && !controller.addingSubscription }
-
-    private var primaryActionTitle: String {
-        if needsComponentInstallation {
-            if controller.isBusy { return "Installing…" }
-            return controller.failureReport.isEmpty ? "Install component" : "Retry installation"
-        }
-        if controller.addingSubscription && !controller.isInitialSetup { return "Add and Switch" }
-        return controller.isInstalled ? (controller.isInitialSetup ? "Connect" : "Save") : "Install and Connect"
     }
 
     private var subscriptionForm: some View {
@@ -182,46 +130,12 @@ struct ConnectionView: View {
                         SecureField("HTTPS, VLESS or Hysteria 2", text: $controller.candidateURL)
                             .accessibilityLabel("HTTPS subscription URL, VLESS link or Hysteria 2 link")
                     }
-                    if !showsServerPicker {
-                        Text("The first server is selected automatically.")
-                            .font(.caption).foregroundStyle(.secondary)
-                    }
+                    Text("The first server is selected automatically.")
+                        .font(.caption).foregroundStyle(.secondary)
                 }
                 .padding(16)
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .background(.white.opacity(0.04), in: RoundedRectangle(cornerRadius: 14))
-
-                if showsServerPicker {
-                    VStack(alignment: .leading, spacing: 10) {
-                        HStack {
-                            Text("Server").font(.callout.weight(.semibold))
-                            Spacer()
-                            Button { controller.fetchSubscription() } label: { Image(systemName: "arrow.clockwise") }
-                                .controlSize(.small)
-                                .help("Reload servers from your subscription")
-                                .accessibilityLabel("Reload servers")
-                                .disabled(controller.candidateURL.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-                        }
-                        Picker("Server", selection: $controller.candidateID) {
-                            Text("Choose a server").tag(Optional<String>.none)
-                            ForEach(controller.candidateNodes) { node in
-                                Text(node.name + (controller.probeResults[node.id].map { " — " + $0.displayText } ?? ""))
-                                    .tag(Optional(node.id))
-                            }
-                        }
-                        .labelsHidden()
-                        .controlSize(.large)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .simultaneousGesture(TapGesture().onEnded { controller.testCandidateNodes() })
-                        .modifier(InteractiveHover())
-                        if controller.candidateID == nil && !controller.candidateNodes.isEmpty {
-                            Text("Choose a server before saving.").font(.caption).foregroundStyle(.secondary)
-                        }
-                    }
-                    .padding(16)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .background(.white.opacity(0.04), in: RoundedRectangle(cornerRadius: 14))
-                }
 
                 DisclosureGroup {
                     VStack(alignment: .leading, spacing: 8) {
@@ -247,9 +161,6 @@ struct ConnectionView: View {
                         .frame(maxWidth: .infinity, alignment: .leading)
                 }
                 .disclosureGroupStyle(AppDisclosureStyle())
-                if let date = controller.editingSubscriptionLastRefresh {
-                    Text("Last refreshed: \(date.formatted())").font(.caption).foregroundStyle(.secondary)
-                }
                 if !controller.isBusy && !controller.failureReport.isEmpty {
                     Text(controller.message).font(.caption).foregroundStyle(.secondary)
                 }
@@ -279,9 +190,9 @@ struct ConnectionView: View {
 
 struct SettingsView: View {
     @ObservedObject private var updater = AppUpdater.shared
-    @Environment(\.openWindow) private var openWindow
     @ObservedObject var controller: VPNController
     @Environment(\.dismiss) private var dismiss
+    @State private var presentsAddSubscription = false
     @State private var confirmReset = false
     @State private var confirmRemoval = false
     @State private var confirmSubscriptionRemoval = false
@@ -425,8 +336,8 @@ struct SettingsView: View {
             Text("The system service will be removed. Your settings will be kept for reinstalling.")
         }
         .background(WindowCloseControl(isBusy: controller.isBusy))
-        .onChange(of: controller.showConnection) { presented in
-            if presented { openWindow(id: "connection") }
+        .sheet(isPresented: $presentsAddSubscription, onDismiss: { controller.isAddingSubscription = false }) {
+            AddSubscriptionView(controller: controller)
         }
     }
 
@@ -435,15 +346,11 @@ struct SettingsView: View {
             HStack {
                 Text("Subscriptions").font(.headline)
                 Spacer()
-                if controller.showConnection {
-                    Button("Open Subscription Editor") { openWindow(id: "connection") }
-                } else {
-                    Button("Add Subscription…") {
-                        controller.openSetup(adding: !controller.isInitialSetup)
-                        openWindow(id: "connection")
-                    }
-                    .disabled(controller.needsUpgrade)
+                Button("Add Subscription…") {
+                    controller.beginAddingSubscription()
+                    presentsAddSubscription = true
                 }
+                .disabled(controller.isBusy || controller.isAddingSubscription || controller.needsUpgrade)
             }
             Picker("Refresh subscriptions", selection: Binding(
                 get: { controller.subscriptionRefreshInterval },
@@ -466,11 +373,6 @@ struct SettingsView: View {
                             .font(.caption).foregroundStyle(.secondary)
                     }
                     Spacer()
-                    Button("Edit…") {
-                        controller.openSetup()
-                        openWindow(id: "connection")
-                    }
-                    .disabled(controller.showConnection || controller.needsUpgrade)
                     removeSubscriptionButton(nil, name: controller.state.activeSubscriptionName)
                 }
                 if let active = controller.activeSubscription {
@@ -483,7 +385,7 @@ struct SettingsView: View {
                         Spacer()
                         Button("Switch") { controller.switchSubscription(to: profile.id) }
                             .accessibilityLabel("Switch to \(profile.displayName)")
-                            .disabled(controller.showConnection || controller.needsUpgrade)
+                            .disabled(controller.isAddingSubscription || controller.needsUpgrade)
                         removeSubscriptionButton(profile.id, name: profile.displayName)
                     }
                     SubscriptionRefreshStatus(controller: controller, profileID: profile.id)
@@ -494,7 +396,7 @@ struct SettingsView: View {
             } else if controller.needsUpgrade {
                 Text("Update the VPN component using Repair service in Diagnostics to manage subscriptions.")
                     .font(.caption).foregroundStyle(.secondary)
-            } else if !controller.failureReport.isEmpty && !controller.showConnection {
+            } else if !controller.failureReport.isEmpty && !controller.isAddingSubscription {
                 Text(controller.failureReport).font(.caption).foregroundStyle(.secondary)
             }
         }
@@ -509,7 +411,7 @@ struct SettingsView: View {
         } label: {
             Image(systemName: "trash")
         }
-        .disabled(controller.showConnection || controller.needsUpgrade)
+        .disabled(controller.isAddingSubscription || controller.needsUpgrade)
         .help("Remove subscription")
         .accessibilityLabel("Remove \(name)")
     }
@@ -518,21 +420,9 @@ struct SettingsView: View {
 struct SubscriptionRefreshStatus: View {
     @ObservedObject var controller: VPNController
     let profileID: UUID
-    @Environment(\.openWindow) private var openWindow
-
     var body: some View {
         if let issue = controller.subscriptionRefreshIssues[profileID] {
-            HStack {
-                Text(issue.message).font(.caption).foregroundStyle(.secondary)
-                if issue == .serverMissing {
-                    Spacer(minLength: 4)
-                    Button("Choose server…") {
-                        controller.openSetup(editing: profileID, reload: true)
-                        openWindow(id: "connection")
-                    }
-                    .disabled(controller.isBusy || controller.showConnection || controller.needsUpgrade)
-                }
-            }
+            Text(issue.message).font(.caption).foregroundStyle(.secondary)
         }
     }
 }
