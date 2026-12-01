@@ -358,7 +358,7 @@ private struct NodeListView: View {
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
         }
-        .frame(height: 320)
+        .frame(minHeight: 208, idealHeight: 320, maxHeight: .infinity)
         .sheet(isPresented: $presentsAddSubscription, onDismiss: { controller.isAddingSubscription = false }) {
             AddSubscriptionView(controller: controller)
         }
@@ -748,7 +748,6 @@ private struct MainView: View {
             .padding(16)
         }
         .frame(width: 360)
-        .fixedSize(horizontal: false, vertical: true)
         .preferredColorScheme(.dark)
         .buttonStyle(HoverButtonStyle())
         .onChange(of: scenePhase) { phase in
@@ -796,6 +795,7 @@ struct MatveevVPNApp: App {
             MainWindowContent(appDelegate: appDelegate, controller: controller, speedMonitor: speedMonitor)
         }
         .windowStyle(.hiddenTitleBar)
+        .defaultSize(width: 360, height: 523)
         .windowResizability(.contentSize)
         Window("Settings & Diagnostics", id: "settings") {
             SettingsView(controller: controller)

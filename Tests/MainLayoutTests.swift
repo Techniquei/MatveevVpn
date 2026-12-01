@@ -113,7 +113,7 @@ import AppKit
         }
         let mainHost = NSHostingView(rootView: MainView(controller: controller, speedMonitor: SpeedMonitor()))
         mainHost.frame = NSRect(origin: .zero, size: mainHost.fittingSize)
-        let mainWindow = NSWindow(contentRect: mainHost.frame, styleMask: [.borderless], backing: .buffered, defer: false)
+        let mainWindow = NSWindow(contentRect: mainHost.frame, styleMask: [.titled, .resizable], backing: .buffered, defer: false)
         mainWindow.isReleasedWhenClosed = false
         mainWindow.contentView = mainHost
         defer { mainWindow.close() }
@@ -123,6 +123,25 @@ import AppKit
             mainHost.cacheDisplay(in: mainHost.bounds, to: bitmap)
             try bitmap.representation(using: .png, properties: [:])?.write(to: URL(fileURLWithPath: "/private/tmp/matveev-vpn-background-progress.png"))
         }
+        let minimum = mainWindow.contentMinSize
+        let ideal = mainHost.fittingSize
+        precondition(minimum.width == 360 && mainWindow.contentMaxSize.width == minimum.width)
+        precondition(minimum.height < ideal.height && mainWindow.contentMaxSize.height > ideal.height + 100)
+
+        func serverListHeight(at height: CGFloat) -> CGFloat {
+            mainWindow.setContentSize(NSSize(width: ideal.width, height: height))
+            RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.1))
+            mainHost.layoutSubtreeIfNeeded()
+            guard let scroll = findScrollView(mainHost) else { preconditionFailure("Missing server list") }
+            return scroll.contentView.bounds.height
+        }
+        let tallHeight = ideal.height + 100
+        let tallList = serverListHeight(at: tallHeight)
+        let compactList = serverListHeight(at: minimum.height - 100)
+        precondition(mainHost.bounds.size == minimum && compactList >= 38,
+                     "Shrinking below the minimum must leave room for server selection")
+        precondition(abs((tallList - compactList) - (tallHeight - minimum.height)) < 1,
+                     "The server list must absorb the height change while the connection controls stay visible")
         SystemService.runningValue = true
         SystemService.runtimeStatusValue = "running"
         controller.refresh()

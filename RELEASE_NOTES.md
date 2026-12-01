@@ -1,8 +1,5 @@
-# matveevVpn 1.4.3-beta.11
+# matveevVpn 1.4.3-beta.12
 
-- Start selective routing with bundled domain and IP rules when GitHub is unavailable. Updated rules are cached and take priority on later starts.
-- Skip redundant server probes during recovery, reserve time for TCP probes, and reuse the server list during status checks.
-- Manage subscriptions in the main window. The refresh interval is in Settings → General.
-- Redact connection links from exported runtime diagnostics.
+- Drag the top or bottom edge of the main window to show more or fewer servers. The window keeps its width and stops shrinking while the server list and connection controls are still visible.
 
-Build **1434**, system component **34**.
+Build **1435**, system component **34**.

@@ -4,8 +4,8 @@ set -euo pipefail
 
 ROOT_DIR="$(cd "$(dirname "$0")/.." && pwd)"
 export SDKROOT="$(/usr/bin/xcrun --sdk "${MATVEEV_MACOS_SDK:-macosx}" --show-sdk-path)"
-VERSION="1.4.3-beta.11"
-BUILD_NUMBER="1434"
+VERSION="1.4.3-beta.12"
+BUILD_NUMBER="1435"
 SPARKLE_PUBLIC_KEY="${SPARKLE_PUBLIC_KEY:-$(/usr/bin/tr -d '\n' < "$ROOT_DIR/Resources/sparkle-public-key.txt")}"
 SING_BOX_VERSION="1.15.0-alpha.14"
 SING_BOX_ARCHIVE_SHA256="04924569d0a45d1efa86cebc76602d6f339093cac72fef47e57f7e5ecf1d2c99"

@@ -24,7 +24,7 @@ final class VPNController: ObservableObject {
         var total: Int { nodeIDs.count }
     }
 
-    static let releaseVersion = "1.4.3-beta.11"
+    static let releaseVersion = "1.4.3-beta.12"
     @Published var isBusy = false
     @Published private(set) var isRecovering = false
     @Published private(set) var isStoppingRecovery = false
