@@ -1,5 +1,14 @@
 # Changelog
 
+## 1.4.3
+
+- Promotes 1.4.3-beta.12 to the stable channel with build 1436 and system component 34.
+- Manage subscriptions and choose servers in the main window. Resize the window vertically to show more servers.
+- Import Hysteria 2 and mixed VLESS/Hysteria 2 subscriptions, including Happ JSON.
+- Start selective routing with bundled rules when GitHub is unavailable and reuse cached updates on later starts.
+- Improve automatic DNS recovery, show connection diagnostics, and redact connection links from exported runtime logs.
+- Restore a missing system component on launch using the saved subscription and server.
+
 ## 1.4.3-beta.12
 
 - Drag the top or bottom edge of the main window to show more or fewer servers. The window keeps its width and stops shrinking while the server list and connection controls are still visible.

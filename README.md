@@ -47,8 +47,8 @@ URL-encoded `extra` value is passed to Xray as a JSON object. ALPN lists such as
 
 ## Install
 
-Download the latest DMG from [Releases](https://github.com/Techniquei/MatveevVpn/releases),
-drag `matveevVpn` to Applications and open it. In the 1.4.3 beta, click **Add
+Download the latest DMG from [Releases](https://github.com/Techniquei/MatveevVpn/releases/latest),
+drag `matveevVpn` to Applications and open it. In the main window, click **Add
 subscription**, paste an HTTPS subscription or a direct VLESS or Hysteria 2
 link, then choose **Add and Connect**. The app validates the link, installs the
 VPN component if needed and connects to the first server. Use the main list to
